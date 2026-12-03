@@ -1,0 +1,17 @@
+{
+  "name": "mine-bot-mineflayer-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated JSON Lines engine for Java Mineflayer and externally injected Bedrock bots",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "mineflayer": "4.39.0"
+  }
+}
