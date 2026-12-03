@@ -1,0 +1,7 @@
+SHA256 (hex)  original_path  backup_path
+08ed02f893174804482a78d67ead7aca06ada357449f048fac3f2e3f6308dce9  settings.gradle  experimental/launcher-integration-backup-2026-12-03/settings.gradle
+557c54c7315f2c8559a793c85048f0f0a06c67c2e43d3361ae9dc9b9982492fd  build.gradle  experimental/launcher-integration-backup-2026-12-03/build.gradle
+44fbcd9ffeff6d319f96210bce0fb3e270cc7f237bcb07a336a51f7ba16f1cb6  app/build.gradle  experimental/launcher-integration-backup-2026-12-03/app/build.gradle
+0cda8e9a2b3e2f34c1033cdf568874eafe2740d5134591edd99f54df8b313c3f  integration/amethyst/prepare-upstream.sh  experimental/launcher-integration-backup-2026-12-03/integration/amethyst/prepare-upstream.sh
+c8beeee7649cd1c21c5f7498b9e2fc4925175c32b4501162e3e2a9b8c3429fec  integration/amethyst/test_config.py  experimental/launcher-integration-backup-2026-12-03/integration/amethyst/test_config.py
+c98e1d252c5dbc221cd47dcaec86f832752c6c5e43a11ef81e043133b9351c4e  app/src/main/java/com/mikael/minebot/runtime/AmethystRuntimeAdapter.java  experimental/launcher-integration-backup-2026-12-03/app/src/main/java/com/mikael/minebot/runtime/AmethystRuntimeAdapter.java
