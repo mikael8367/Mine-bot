@@ -1,0 +1,104 @@
+Size(14); item.setPadding(dp(12), dp(10), dp(12), dp(10));
+                return item;
+            }
+            @Override public View getDropDownView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView item = (TextView) super.getDropDownView(position, convertView, parent);
+                item.setTextColor(TEXT); item.setTextSize(14); item.setPadding(dp(14), dp(12), dp(14), dp(12));
+                item.setBackgroundColor(SURFACE_RAISED);
+                return item;
+            }
+        };
+    }
+    private LinearLayout vertical() { LinearLayout v = new LinearLayout(this); v.setOrientation(LinearLayout.VERTICAL); return v; }
+    private LinearLayout card() {
+        LinearLayout v = vertical(); v.setPadding(dp(16), dp(13), dp(16), dp(13));
+        v.setBackground(shape(SURFACE, 16, OUTLINE)); return v;
+    }
+    private void addBlock(View v) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.bottomMargin = dp(12); content.addView(v, p);
+    }
+
+    private boolean loadProfiles() {
+        if (profileStore == null) {
+            try {
+                profileStore = new ProfileStore(this);
+            } catch (RuntimeException e) {
+                storeError = e.getMessage() == null ? "armazenamento indisponível" : e.getMessage();
+                profiles = new ArrayList<>();
+                recordLogEvent("PROFILE_READ_FAILED");
+                return false;
+            }
+        }
+        try {
+            List<BotProfile> loaded = profileStore.load();
+            if (loaded == null) throw new IllegalStateException("A lista retornada é nula.");
+            profiles = new ArrayList<>(loaded); storeError = null; return true;
+        } catch (RuntimeException e) {
+            profiles = new ArrayList<>(); storeError = e.getMessage();
+            if (storeError == null || storeError.trim().isEmpty()) storeError = "erro sem detalhe";
+            recordLogEvent("PROFILE_READ_FAILED");
+            return false;
+        }
+    }
+
+    private void showScreen() {
+        nameField = null; hostField = null; portField = null; customVersionField = null; bedrockVersionField = null;
+        versionSpinner = null; editionSpinner = null; reconnectCheckBox = null; versionCatalogStatus = null;
+        modJarList = null; modJarPickerButton = null; modJarEditionNote = null;
+        loadProfiles();
+        LinearLayout root = vertical(); root.setBackgroundColor(BG);
+
+        LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(18), dp(10), dp(16), dp(10)); header.setBackgroundColor(BG);
+        ImageView logo = new ImageView(this); logo.setImageResource(R.drawable.ic_mine_bot);
+        logo.setContentDescription("Ícone do Mine-bot");
+        LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(dp(42), dp(42));
+        logoParams.rightMargin = dp(12); header.addView(logo, logoParams);
+        LinearLayout brand = vertical();
+        TextView title = text("Mine-bot", 20); title.setTypeface(null, android.graphics.Typeface.BOLD); title.setPadding(0, 0, 0, 0);
+        TextView subtitle = text("Perfis locais", 12); subtitle.setTextColor(MUTED); subtitle.setPadding(0, 0, 0, 0);
+        brand.addView(title); brand.addView(subtitle);
+        header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
+        Button settings = quietButton("⚙"); settings.setTextSize(21); settings.setContentDescription("Servidores e configurações");
+        settings.setMinWidth(dp(48)); settings.setOnClickListener(v -> navigate(TAB_SETTINGS));
+        header.addView(settings, new LinearLayout.LayoutParams(dp(48), dp(46)));
+        root.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        content = vertical(); content.setPadding(dp(18), dp(12), dp(18), dp(18)); scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout nav = new LinearLayout(this); nav.setGravity(Gravity.CENTER); nav.setPadding(dp(7), dp(6), dp(7), dp(6));
+        nav.setBackgroundColor(SURFACE); nav.setElevation(dp(5));
+        addNavItem(nav, "⌂\nInício", TAB_HOME, "Início");
+        addNavItem(nav, "▦\nBots", TAB_BOTS, "Bots");
+        addNavItem(nav, "⚙\nServidores", TAB_SETTINGS, "Servidores e configurações");
+        addNavItem(nav, "≡\nLogs", TAB_LOGS, "Logs");
+        root.addView(nav, new LinearLayout.LayoutParams(-1, -2));
+        setContentView(root);
+        root.setAlpha(0f); root.animate().alpha(1f).setDuration(180).start();
+        if (TAB_BOTS.equals(currentTab)) showBots();
+        else if (TAB_SETTINGS.equals(currentTab)) showSettings();
+        else if (TAB_LOGS.equals(currentTab)) showLogs();
+        else showHome();
+    }
+
+    private void addNavItem(LinearLayout nav, String label, String tab, String description) {
+        TextView item = new TextView(this); item.setText(label); item.setGravity(Gravity.CENTER);
+        item.setTextSize(11); item.setLineSpacing(0f, 0.95f); item.setContentDescription(description);
+        boolean selected = tab.equals(currentTab);
+        item.setTextColor(selected ? ACCENT : MUTED);
+        item.setTypeface(null, selected ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        item.setPadding(dp(2), dp(7), dp(2), dp(7));
+        item.setBackground(shape(selected ? ACCENT_DARK : Color.TRANSPARENT, 12,
+                selected ? Color.rgb(106, 80, 18) : Color.TRANSPARENT));
+        item.setOnClickListener(v -> { if (!selected) navigate(tab); });
+        nav.addView(item, new LinearLayout.LayoutParams(0, dp(54), 1));
+    }
+
+    private void navigate(String tab) {
+        captureDraft();
+        View focused = getCurrentFocus();
+        if (focused != null) {
+            InputMethodManager keyboard = (InputMethodManager) getSystemService(INPU
