@@ -1,0 +1,1 @@
+A seleção de JARs guarda referências, mas NÃO executa mods. O catálogo de releases não garante compatibilidade. Runtime Android e conexão real não foram validados; não há APK.
