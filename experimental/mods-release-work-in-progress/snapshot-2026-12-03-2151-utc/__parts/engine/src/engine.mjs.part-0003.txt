@@ -1,0 +1,94 @@
+il('INVALID_REQUEST', 'Cada linha deve conter um objeto JSON.');
+    if (hasReservedKey(request)) fail('CREDENTIALS_FORBIDDEN', 'Não envie senhas, tokens ou segredos; use o fluxo seguro da Microsoft.');
+    const command = request.command;
+
+    if (command === 'start') {
+      if (shuttingDown) fail('SHUTTING_DOWN', 'O engine está encerrando.');
+      const id = validateBotId(request.botId);
+      const options = validateStart(request);
+      // JSONL start accepts reconnect:true to retry forever with capped exponential backoff; omitted/false stays off.
+      if (request.reconnect !== undefined && typeof request.reconnect !== 'boolean') fail('INVALID_ARGUMENT', 'reconnect deve ser um booleano.');
+      const botFactory = options.edition === 'java' ? createBot : createBedrockBot;
+      if (!botFactory) fail('BEDROCK_UNAVAILABLE', 'Bedrock indisponível: configure um adaptador Bedboo externo por MINE_BOT_BEDBOO_MODULE.');
+      const previous = bots.get(id);
+      const previousClientUnended = Boolean(previous?.client && previous.endGeneration !== previous.generation);
+      if (previous && (ACTIVE_STATES.has(previous.state) || previous.retryTimer || previousClientUnended)) fail('DUPLICATE_BOT', `Já existe um bot ativo ou aguardando reconexão com botId ${id}.`);
+      const bot = {
+        id, edition: options.edition, state: 'connecting', client: null, lastError: null,
+        factory: botFactory, clientOptions: null, generation: 0, terminalGeneration: null, endGeneration: null, closeRequestedGeneration: null,
+        reconnectEnabled: request.reconnect === true, retryCount: 0, retryTimer: null, stopPromise: null, stopResolve: null, stopTimer: null
+      };
+      bots.set(id, bot);
+      event(bot, 'starting', { edition: options.edition, ...(bot.reconnectEnabled ? { reconnect: true } : {}) });
+      const msaCallback = options.auth.auth === 'microsoft' ? (info = {}) => {
+        const code = safeCode(info.user_code);
+        const url = typeof info.verification_uri === 'string' && /^https:\/\/(?:www\.)?microsoft\.com\//i.test(info.verification_uri)
+          ? info.verification_uri.slice(0, 200) : 'https://www.microsoft.com/link';
+        event(bot, 'authentication_required', {
+          method: 'microsoft', url,
+          ...(code ? { userCode: code } : {}),
+          instructions: 'Conclua a autenticação Microsoft no endereço indicado. O engine não recebe nem registra sua senha.'
+        });
+      } : undefined;
+      bot.clientOptions = {
+        host: options.host, port: options.port,
+        ...(options.edition === 'java' && options.version !== undefined ? { version: options.version } : {}),
+        username: options.auth.username, auth: options.auth.auth,
+        ...(msaCallback ? { onMsaCode: msaCallback } : {})
+      };
+      try { createClient(bot); }
+      catch {
+        bot.lastError = 'START_FAILED';
+        setState(bot, 'error', 'error', { code: 'START_FAILED', message: 'Não foi possível iniciar o bot; confira os parâmetros e a disponibilidade do servidor.' });
+        if (bot.reconnectEnabled) scheduleReconnect(bot, bot.generation);
+        fail('START_FAILED', 'Não foi possível iniciar o bot.');
+      }
+      return { botId: id, state: bot.state, message: bot.reconnectEnabled ? 'Conexão iniciada; reconexão automática habilitada.' : 'Conexão iniciada por comando explícito.' };
+    }
+
+    if (command === 'status') {
+      if (request.botId === undefined) return { bots: [...bots.values()].map(({ id, state, lastError }) => ({ botId: id, state, ...(lastError ? { lastError } : {}) })) };
+      const id = validateBotId(request.botId);
+      const bot = bots.get(id);
+      if (!bot) fail('BOT_NOT_FOUND', `Bot ${id} não encontrado.`);
+      return { botId: id, state: bot.state, ...(bot.lastError ? { lastError: bot.lastError } : {}) };
+    }
+
+    if (command === 'send_chat') {
+      const id = validateBotId(request.botId);
+      const bot = bots.get(id);
+      if (!bot) fail('BOT_NOT_FOUND', `Bot ${id} não encontrado.`);
+      if (bot.state !== 'spawned' || !bot.client) fail('BOT_NOT_READY', 'O bot precisa estar conectado e no mundo para enviar chat.');
+      const message = text(request.message, 'message', 256);
+      if (message.startsWith('/')) fail('CHAT_COMMANDS_DISABLED', 'Comandos de servidor não são aceitos; envie apenas texto de chat.');
+      bot.client.chat(message);
+      return { botId: id, sent: true };
+    }
+
+    if (command === 'stop') {
+      const id = validateBotId(request.botId);
+      const bot = bots.get(id);
+      if (!bot) fail('BOT_NOT_FOUND', `Bot ${id} não encontrado.`);
+      return stopBot(bot, 'Engine stop requested');
+    }
+
+    fail('UNKNOWN_COMMAND', 'Comando desconhecido. Use start, stop, status ou send_chat.');
+  }
+
+  function shutdown() {
+    if (shutdownPromise) return shutdownPromise;
+    shuttingDown = true;
+    shutdownPromise = Promise.all([...bots.values()]
+      .filter(bot => ACTIVE_STATES.has(bot.state) || bot.retryTimer || (bot.client && bot.endGeneration !== bot.generation))
+      .map(bot => stopBot(bot, 'Engine shutdown')))
+      .then(() => undefined);
+    return shutdownPromise;
+  }
+
+  return { handle, shutdown, maxLineBytes: MAX_LINE };
+}
+
+export function errorPayload(error) {
+  if (error instanceof EngineError) return { code: error.code, message: error.message };
+  return { code: 'INTERNAL_ERROR', message: 'Falha interna; detalhes foram omitidos para proteger dados sensíveis.' };
+}
