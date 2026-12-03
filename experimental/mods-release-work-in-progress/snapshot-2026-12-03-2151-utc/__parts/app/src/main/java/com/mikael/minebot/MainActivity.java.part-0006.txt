@@ -1,0 +1,100 @@
+T_METHOD_SERVICE);
+            if (keyboard != null) keyboard.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+        }
+        currentTab = tab; showScreen();
+    }
+
+    private void showStoreError() {
+        if (storeError == null) return;
+        LinearLayout box = card();
+        box.addView(text("Não foi possível ler os perfis locais. Nenhuma alteração será feita enquanto a leitura falhar.", 15));
+        box.addView(text("Detalhe: " + storeError, 13));
+        Button retry = button("Tentar novamente"); retry.setOnClickListener(v -> showScreen()); box.addView(retry); addBlock(box);
+    }
+
+    private String runtimeSummary() {
+        boolean observed = false;
+        String lastState = null;
+        for (BotProfile profile : profiles) {
+            if (profile == null || profile.id == null) continue;
+            String state = runtimeStates.get(profile.id);
+            if (state == null) continue;
+            observed = true;
+            lastState = state;
+            if ("connecting".equals(state) || "connected".equals(state) || "spawned".equals(state))
+                return "Runtime " + state;
+        }
+        if (!observed) return "Sem status real";
+        return "Runtime " + (lastState == null ? "indisponível" : lastState);
+    }
+
+    private void showHome() {
+        TextView greeting = text("Painel", 26); greeting.setTypeface(null, android.graphics.Typeface.BOLD);
+        content.addView(greeting);
+        TextView intro = text("Gerencie seus perfis de servidor em um só lugar.", 14); intro.setTextColor(MUTED); content.addView(intro);
+
+        LinearLayout status = card();
+        LinearLayout statusLine = new LinearLayout(this); statusLine.setGravity(Gravity.CENTER_VERTICAL);
+        TextView marker = text("●", 18); marker.setTextColor(ACCENT); marker.setPadding(0, 0, dp(10), 0);
+        statusLine.addView(marker);
+        TextView stopped = text(runtimeSummary(), 20); stopped.setTypeface(null, android.graphics.Typeface.BOLD); statusLine.addView(stopped);
+        status.addView(statusLine);
+        TextView explanation = text("O motor ainda não está integrado ao app Android.", 13);
+        explanation.setTextColor(MUTED); status.addView(explanation);
+        View divider = new View(this); divider.setBackgroundColor(OUTLINE);
+        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(-1, dp(1)); dividerParams.topMargin = dp(8); dividerParams.bottomMargin = dp(8);
+        status.addView(divider, dividerParams);
+        TextView count = text("PERFIS SALVOS    " + (storeError == null ? String.valueOf(profiles.size()) : "Indisponível"), 13);
+        count.setTextColor(ACCENT); count.setTypeface(null, android.graphics.Typeface.BOLD); status.addView(count);
+        Button open = button("Gerenciar perfis"); open.setOnClickListener(v -> navigate(TAB_BOTS)); status.addView(open);
+        addBlock(status);
+
+        showStoreError();
+        if (storeError == null && !profiles.isEmpty()) {
+            TextView section = text("Perfis recentes", 18); section.setTypeface(null, android.graphics.Typeface.BOLD); content.addView(section);
+            int shown = Math.min(3, profiles.size());
+            for (int i = 0; i < shown; i++) {
+                BotProfile profile = profiles.get(i);
+                LinearLayout item = card();
+                item.addView(text(profile == null || profile.name == null ? "Perfil inválido" : profile.name, 16));
+                if (profile != null) {
+                    TextView info = text(("BEDROCK".equals(profile.edition) ? "Bedrock" : "Java") + "  •  "
+                            + (profile.host == null ? "sem endereço" : profile.host) + ":" + profile.port, 13);
+                    info.setTextColor(MUTED); item.addView(info);
+                    TextView local = text("Configuração local · desconectado", 12); local.setTextColor(MUTED); item.addView(local);
+                }
+                addBlock(item);
+            }
+        }
+    }
+
+    private void showSettings() {
+        TextView heading = text("Servidores e configurações", 24); heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        content.addView(heading);
+        TextView intro = text("Estado atual do aplicativo", 14); intro.setTextColor(MUTED); content.addView(intro);
+        LinearLayout connection = card();
+        connection.addView(text("Conexão", 18));
+        TextView state = text(runtimeSummary(), 15); state.setTextColor(ACCENT); connection.addView(state);
+        TextView note = text("O motor e a execução em segundo plano ainda não foram integrados ao app.", 13);
+        note.setTextColor(MUTED); connection.addView(note); addBlock(connection);
+        LinearLayout local = card();
+        local.addView(text("Perfis neste aparelho", 18));
+        TextView count = text(storeError == null
+                ? profiles.size() + (profiles.size() == 1 ? " perfil salvo" : " perfis salvos")
+                : "Não foi possível ler os perfis salvos.", 14);
+        count.setTextColor(MUTED); local.addView(count);
+        Button manage = button("Abrir perfis"); manage.setOnClickListener(v -> navigate(TAB_BOTS)); local.addView(manage);
+        addBlock(local);
+        showStoreError();
+        LinearLayout privacy = card();
+        privacy.addView(text("Privacidade", 17));
+        TextView privacyText = text("As configurações são armazenadas localmente. Não informe senhas nos perfis.", 13);
+        privacyText.setTextColor(MUTED); privacy.addView(privacyText); addBlock(privacy);
+    }
+
+    private void showLogs() {
+        TextView heading = text("Logs", 26); heading.setTypeface(null, android.graphics.Typeface.BOLD); content.addView(heading);
+        TextView subtitle = text("Eventos reais recebidos do runtime e ações locais (sem payloads sensíveis).", 14); subtitle.setTextColor(MUTED); content.addView(subtitle);
+        if (logStorageError != null) {
+            LinearLayout warning = card();
+            warning.addView(text(logS
