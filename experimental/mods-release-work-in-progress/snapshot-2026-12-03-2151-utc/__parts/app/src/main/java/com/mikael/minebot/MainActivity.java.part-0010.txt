@@ -1,0 +1,84 @@
+alterações"); save.setOnClickListener(v -> saveProfile()); form.addView(save);
+        if (draftId != null) {
+            Button cancel = button("Cancelar edição"); cancel.setOnClickListener(v -> confirmDiscard("Descartar o rascunho de edição?", this::resetDraftAndRefresh)); form.addView(cancel);
+        }
+        addBlock(form);
+    }
+
+    private void showProfile(BotProfile p) {
+        LinearLayout item = card();
+        item.addView(text(p.name == null ? "(sem nome)" : p.name, 19));
+        item.addView(text("Edição: " + (p.edition == null ? "JAVA" : p.edition), 14));
+        item.addView(text("Servidor: " + (p.host == null ? "(sem endereço)" : p.host) + ":" + p.port, 15));
+        item.addView(text("Versão configurada: " + (p.version == null ? "(sem versão)" : p.version), 14));
+        item.addView(text("Reconexão automática: " + (p.autoReconnect ? "ativada no perfil" : "desativada"), 13));
+        item.addView(text("JARs selecionados: " + p.modJarUris.size() + " (referências; suporte não garantido)", 13));
+        String observedState = runtimeStates.get(p.id);
+        item.addView(text(observedState == null ? "Runtime: nenhum estado real recebido" : "Runtime: " + observedState, 13));
+        TextView runtimeNote = text("Iniciar/parar desativado: o serviço não tem uma fábrica BotRuntimeBridge registrada neste app.", 12); runtimeNote.setTextColor(MUTED); item.addView(runtimeNote);
+        LinearLayout runtimeActions = new LinearLayout(this);
+        Button startBot = quietButton("Iniciar bot"); Button stopBot = quietButton("Parar bot");
+        startBot.setEnabled(BOT_COMMANDS_SUPPORTED); stopBot.setEnabled(BOT_COMMANDS_SUPPORTED);
+        startBot.setOnClickListener(v -> sendBotCommand(p, true));
+        stopBot.setOnClickListener(v -> sendBotCommand(p, false));
+        runtimeActions.addView(startBot, new LinearLayout.LayoutParams(0, -2, 1));
+        runtimeActions.addView(stopBot, new LinearLayout.LayoutParams(0, -2, 1)); item.addView(runtimeActions);
+        LinearLayout actions = new LinearLayout(this); Button edit = quietButton("Editar"), delete = quietButton("Excluir");
+        delete.setTextColor(DANGER); delete.setBackground(shape(SURFACE_RAISED, 12, Color.rgb(111, 57, 52)));
+        boolean canAct = p.id != null && !p.id.isEmpty() && storeError == null;
+        edit.setEnabled(canAct); delete.setEnabled(canAct);
+        edit.setOnClickListener(v -> requestEdit(p)); delete.setOnClickListener(v -> confirmDelete(p));
+        actions.addView(edit, new LinearLayout.LayoutParams(0, -2, 1)); actions.addView(delete, new LinearLayout.LayoutParams(0, -2, 1)); item.addView(actions); addBlock(item);
+    }
+
+    private EditText field(LinearLayout parent, String label, String hint, String value, int inputType) {
+        TextView fieldLabel = text(label, 13); fieldLabel.setTextColor(MUTED); parent.addView(fieldLabel);
+        EditText edit = new EditText(this);
+        edit.setSingleLine(true); edit.setTextColor(TEXT); edit.setHintTextColor(MUTED); edit.setHint(hint);
+        edit.setTextSize(15); edit.setPadding(dp(13), dp(9), dp(13), dp(9));
+        edit.setBackground(shape(SURFACE_RAISED, 11, OUTLINE));
+        edit.setContentDescription(label + ". " + hint); edit.setInputType(inputType); edit.setText(value == null ? "" : value);
+        edit.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                draftDirty = true;
+                String valueNow = s.toString();
+                if ("Nome do bot".equals(label)) draftName = valueNow;
+                else if ("Endereço/IP do servidor".equals(label)) draftHost = valueNow;
+                else if ("Porta".equals(label)) draftPort = valueNow;
+                else if ("Versão Java personalizada".equals(label)) draftCustomVersion = valueNow;
+                else if ("Versão Bedrock personalizada".equals(label)) draftBedrockVersion = valueNow;
+            }
+            @Override public void afterTextChanged(Editable s) { }
+        });
+        parent.addView(edit, new LinearLayout.LayoutParams(-1, -2)); return edit;
+    }
+
+    private void captureDraft() {
+        if (nameField != null) draftName = nameField.getText().toString();
+        if (hostField != null) draftHost = hostField.getText().toString();
+        if (portField != null) draftPort = portField.getText().toString();
+        if (customVersionField != null) draftCustomVersion = customVersionField.getText().toString();
+        if (bedrockVersionField != null) draftBedrockVersion = bedrockVersionField.getText().toString();
+        if (reconnectCheckBox != null) draftAutoReconnect = reconnectCheckBox.isChecked();
+        if (editionSpinner != null) {
+            int editionPosition = editionSpinner.getSelectedItemPosition();
+            draftEdition = editionPosition == 1 ? "BEDROCK" : "JAVA";
+        }
+        if (versionSpinner != null) {
+            int position = versionSpinner.getSelectedItemPosition();
+            if (position >= 0 && position < displayedJavaVersionIds.size()) {
+                String selectedId = displayedJavaVersionIds.get(position);
+                if (CUSTOM_VERSION_ID.equals(selectedId)) {
+                    if (!draftCustomVersion.trim().isEmpty()) draftVersion = draftCustomVersion.trim();
+                } else draftVersion = selectedId;
+            }
+        }
+    }
+
+    private void saveProfile() {
+        captureDraft();
+        if (!loadProfiles()) { showScreen(); toast("Não foi possível ler os perfis; nada foi salvo."); return; }
+        boolean bedrock = "BEDROCK".equals(draftEdition);
+        if (bedrock ? !validBedrockName(draftName) : draftName == null || !draftName.matches("[A-Za-z0-9_]{1,16}")) {
+            nameField.setError(bedrock ? "Use 1–32 caracteres sem controles nem espaços nas extremidades." : "Use 1–16 l
