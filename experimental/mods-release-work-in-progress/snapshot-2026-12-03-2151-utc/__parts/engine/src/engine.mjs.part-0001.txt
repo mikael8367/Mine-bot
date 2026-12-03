@@ -1,0 +1,121 @@
+const MAX_LINE = 64 * 1024;
+const RESERVED_KEYS = /password|passwd|token|secret|credential/i;
+const ACTIVE_STATES = new Set(['connecting', 'connected', 'spawned', 'stopping']);
+
+export class EngineError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'EngineError';
+    this.code = code;
+  }
+}
+
+function fail(code, message) {
+  throw new EngineError(code, message);
+}
+
+function hasReservedKey(value, depth = 0) {
+  if (!value || typeof value !== 'object' || depth > 8) return false;
+  for (const [key, child] of Object.entries(value)) {
+    if (RESERVED_KEYS.test(key) || hasReservedKey(child, depth + 1)) return true;
+  }
+  return false;
+}
+
+function text(value, field, maxLength) {
+  if (typeof value !== 'string' || value.length < 1 || value.length > maxLength || /[\u0000-\u001f\u007f]/.test(value)) {
+    fail('INVALID_ARGUMENT', `Campo ${field} inválido.`);
+  }
+  return value;
+}
+
+function validateBotId(value) {
+  const id = text(value, 'botId', 64);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id)) fail('INVALID_ARGUMENT', 'botId deve usar letras, números, ponto, hífen ou sublinhado.');
+  return id;
+}
+
+function validateStart(request) {
+  const edition = request.edition;
+  if (edition !== 'java' && edition !== 'bedrock') fail('INVALID_ARGUMENT', 'edition deve ser "java" ou "bedrock".');
+  const host = text(request.host, 'host', 253);
+  if (/\s/.test(host)) fail('INVALID_ARGUMENT', 'host inválido.');
+  const port = request.port === undefined ? (edition === 'bedrock' ? 19132 : 25565) : request.port;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) fail('INVALID_ARGUMENT', 'port deve ser um inteiro entre 1 e 65535.');
+
+  if (edition === 'bedrock') {
+    if (request.version !== undefined) fail('INVALID_ARGUMENT', 'Não informe version para Bedrock; a versão do protocolo fica a cargo do Bedboo configurado.');
+    const authType = request.auth === undefined ? 'offline' : request.auth;
+    if (authType !== 'offline' && authType !== 'microsoft') fail('INVALID_ARGUMENT', 'Para Bedrock, auth deve ser "offline" ou "microsoft" conforme o Bedboo.');
+    const username = text(request.username, 'username', authType === 'offline' ? 16 : 254);
+    return { edition, host, port, auth: { username, auth: authType } };
+  }
+
+  let version;
+  if (request.version !== undefined) version = text(request.version, 'version', 32);
+  if (!request.auth || typeof request.auth !== 'object' || Array.isArray(request.auth)) fail('INVALID_ARGUMENT', 'auth deve indicar offline ou microsoft.');
+  const authType = request.auth.type;
+  let auth;
+  if (authType === 'offline') {
+    const username = text(request.auth.username, 'auth.username', 16);
+    if (!/^[A-Za-z0-9_]{1,16}$/.test(username)) fail('INVALID_ARGUMENT', 'Nome offline deve ter 1–16 caracteres: letras, números ou _.');
+    auth = { username, auth: 'offline' };
+  } else if (authType === 'microsoft') {
+    const username = text(request.auth.username, 'auth.username', 254);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username)) fail('INVALID_ARGUMENT', 'Para Microsoft, auth.username deve ser o e-mail da conta.');
+    auth = { username, auth: 'microsoft' };
+  } else {
+    fail('INVALID_ARGUMENT', 'auth.type deve ser "offline" ou "microsoft".');
+  }
+  return { edition, host, port, version, auth };
+}
+
+function safeCode(value) {
+  return typeof value === 'string' && /^[A-Z0-9-]{3,24}$/i.test(value) ? value : undefined;
+}
+
+export function createEngine({
+  createBot, createBedrockBot, emit = () => {}, stopTimeoutMs = 3000,
+  reconnectInitialDelayMs = 1000, reconnectMaxDelayMs = 30000,
+  scheduleTimeout = setTimeout, cancelTimeout = clearTimeout
+} = {}) {
+  if (typeof createBot !== 'function') throw new TypeError('createBot precisa ser uma função.');
+  if (createBedrockBot !== undefined && typeof createBedrockBot !== 'function') throw new TypeError('createBedrockBot precisa ser uma função.');
+  if (!Number.isFinite(stopTimeoutMs) || stopTimeoutMs < 0) throw new TypeError('stopTimeoutMs precisa ser um número finito não negativo.');
+  if (!Number.isFinite(reconnectInitialDelayMs) || reconnectInitialDelayMs < 0 || !Number.isFinite(reconnectMaxDelayMs) || reconnectMaxDelayMs < reconnectInitialDelayMs) {
+    throw new TypeError('Os intervalos de reconexão precisam ser finitos e não negativos, com máximo >= inicial.');
+  }
+  if (typeof scheduleTimeout !== 'function' || typeof cancelTimeout !== 'function') throw new TypeError('Agendadores de timer inválidos.');
+  const bots = new Map();
+  let shuttingDown = false;
+  let shutdownPromise;
+
+  function event(bot, event, extra = {}) {
+    emit({ type: 'event', botId: bot.id, event, state: bot.state, ...extra });
+  }
+
+  function setState(bot, state, eventName, extra = {}) {
+    bot.state = state;
+    event(bot, eventName, extra);
+  }
+
+  function isCurrent(bot, client, generation) {
+    return bot.client === client && bot.generation === generation;
+  }
+
+  function scheduleReconnect(bot, generation) {
+    if (!bot.reconnectEnabled || shuttingDown || bot.state === 'stopping' || bot.state === 'stopped' || bot.retryTimer || !isCurrent(bot, bot.client, generation)) return;
+    // A retry may only replace a client after that exact client emitted a real end.
+    if (bot.client && bot.endGeneration !== generation) return;
+    const delay = Math.min(reconnectInitialDelayMs * (2 ** Math.min(bot.retryCount, 30)), reconnectMaxDelayMs);
+    bot.retryCount += 1;
+    bot.retryTimer = scheduleTimeout(() => {
+      bot.retryTimer = null;
+      if (!bot.reconnectEnabled || shuttingDown || bots.get(bot.id) !== bot || ['stopping', 'stopped'].includes(bot.state)) return;
+      if (!isCurrent(bot, bot.client, generation) || (bot.client && bot.endGeneration !== generation)) return;
+      // The old client is detached only after its real end event.
+      bot.client = null;
+      setState(bot, 'connecting', 'reconnecting', { attempt: bot.retryCount });
+      try { createClient(bot); }
+      catch {
+        bot.las
