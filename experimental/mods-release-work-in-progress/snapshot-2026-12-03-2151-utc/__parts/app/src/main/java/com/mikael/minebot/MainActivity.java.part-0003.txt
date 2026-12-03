@@ -1,0 +1,131 @@
++ rejected + " item(ns) ignorado(s). Só arquivos .jar com acesso persistente são aceitos.");
+        else toast(added + " arquivo(s) JAR adicionado(s) ao rascunho.");
+    }
+
+    private boolean isJarDocument(Uri uri) {
+        if (uri == null || !"content".equals(uri.getScheme())) return false;
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (cursor == null || !cursor.moveToFirst()) return false;
+            int nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+            if (nameColumn < 0) return false;
+            String name = cursor.getString(nameColumn);
+            return name != null && name.toLowerCase(Locale.ROOT).endsWith(".jar");
+        } catch (RuntimeException e) {
+            return false;
+        } finally {
+            if (cursor != null) {
+                try { cursor.close(); } catch (RuntimeException ignored) { }
+            }
+        }
+    }
+
+    private void openModJarPicker() {
+        captureDraft();
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.setType("*/*");
+        picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/java-archive", "application/x-java-archive", "application/octet-stream"});
+        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(picker, REQUEST_PICK_MOD_JARS);
+        } catch (RuntimeException e) {
+            toast("Não foi possível abrir o seletor de arquivos.");
+        }
+    }
+
+    private String documentDisplayName(Uri uri) {
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (cursor == null || !cursor.moveToFirst()) return null;
+            int nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+            return nameColumn < 0 ? null : cursor.getString(nameColumn);
+        } catch (RuntimeException e) {
+            return null;
+        } finally {
+            if (cursor != null) {
+                try { cursor.close(); } catch (RuntimeException ignored) { }
+            }
+        }
+    }
+
+    private void renderModJarList() {
+        if (modJarList == null) return;
+        modJarList.removeAllViews();
+        if (draftModJarUris.isEmpty()) {
+            TextView empty = text("Nenhum JAR selecionado.", 13); empty.setTextColor(MUTED); modJarList.addView(empty);
+            return;
+        }
+        for (String value : new ArrayList<>(draftModJarUris)) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView label = text("", 13); label.setMaxLines(2);
+            String name = documentDisplayName(Uri.parse(value));
+            label.setText(name == null || name.isEmpty() ? "JAR selecionado (acesso indisponível)" : name);
+            row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+            Button remove = quietButton("Remover");
+            remove.setContentDescription("Remover " + label.getText());
+            remove.setOnClickListener(v -> {
+                if (draftModJarUris.remove(value)) {
+                    draftDirty = true;
+                    renderModJarList();
+                }
+            });
+            row.addView(remove, new LinearLayout.LayoutParams(-2, -2));
+            modJarList.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+    }
+
+    private void updateModJarEditionControls() {
+        if (modJarPickerButton == null || modJarEditionNote == null) return;
+        boolean javaEdition = !"BEDROCK".equals(draftEdition);
+        modJarPickerButton.setEnabled(javaEdition);
+        modJarEditionNote.setText(javaEdition
+                ? "Java: adicione um ou vários .jar. Remover só altera o rascunho até salvar."
+                : "Bedrock: referências JAR Java são preservadas, mas não são aplicadas a este perfil.");
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (runtimeReceiverRegistered) return;
+        IntentFilter filter = new IntentFilter(ACTION_RUNTIME_EVENT);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(runtimeReceiver, filter, RUNTIME_EVENT_PERMISSION, null,
+                        Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                // Unlike RECEIVER_NOT_EXPORTED (API 33+), a sender permission is needed to
+                // authenticate broadcasts delivered to dynamic receivers on API 24–32.
+                registerReceiver(runtimeReceiver, filter, RUNTIME_EVENT_PERMISSION, null);
+            }
+            runtimeReceiverRegistered = true;
+        } catch (RuntimeException e) {
+            toast("Não foi possível receber eventos do runtime.");
+        }
+    }
+
+    @Override protected void onDestroy() {
+        catalogExecutor.shutdownNow();
+        mainHandler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    @Override protected void onPause() {
+        if (runtimeReceiverRegistered) {
+            try { unregisterReceiver(runtimeReceiver); }
+            catch (IllegalArgumentException ignored) { }
+            runtimeReceiverRegistered = false;
+        }
+        super.onPause();
+    }
+
+    /** Accept allowlisted engine/service events only; never persist free-form payloads or messages. */
+    private void receiveRuntimeEvent(Intent intent) {
+        if (intent == null || !ACTION_RUNTIME_EVENT.equals(intent.getAction())) return;
+        String profileId = intent.getStringExtra(EXTRA_PROFILE_ID);
+        String event = intent.getStringExtra(EXTRA_EVENT);
+        if (!isRuntimeEvent(event) && !isServiceEvent(event)) return;
+        if (pro
