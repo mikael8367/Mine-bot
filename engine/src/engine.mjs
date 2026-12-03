@@ -74,11 +74,21 @@ function safeCode(value) {
   return typeof value === 'string' && /^[A-Z0-9-]{3,24}$/i.test(value) ? value : undefined;
 }
 
-export function createEngine({ createBot, createBedrockBot, emit = () => {}, stopTimeoutMs = 3000 } = {}) {
+export function createEngine({
+  createBot, createBedrockBot, emit = () => {}, stopTimeoutMs = 3000,
+  reconnectInitialDelayMs = 1000, reconnectMaxDelayMs = 30000,
+  scheduleTimeout = setTimeout, cancelTimeout = clearTimeout
+} = {}) {
   if (typeof createBot !== 'function') throw new TypeError('createBot precisa ser uma função.');
   if (createBedrockBot !== undefined && typeof createBedrockBot !== 'function') throw new TypeError('createBedrockBot precisa ser uma função.');
+  if (!Number.isFinite(stopTimeoutMs) || stopTimeoutMs < 0) throw new TypeError('stopTimeoutMs precisa ser um número finito não negativo.');
+  if (!Number.isFinite(reconnectInitialDelayMs) || reconnectInitialDelayMs < 0 || !Number.isFinite(reconnectMaxDelayMs) || reconnectMaxDelayMs < reconnectInitialDelayMs) {
+    throw new TypeError('Os intervalos de reconexão precisam ser finitos e não negativos, com máximo >= inicial.');
+  }
+  if (typeof scheduleTimeout !== 'function' || typeof cancelTimeout !== 'function') throw new TypeError('Agendadores de timer inválidos.');
   const bots = new Map();
   let shuttingDown = false;
+  let shutdownPromise;
 
   function event(bot, event, extra = {}) {
     emit({ type: 'event', botId: bot.id, event, state: bot.state, ...extra });
@@ -89,36 +99,162 @@ export function createEngine({ createBot, createBedrockBot, emit = () => {}, sto
     event(bot, eventName, extra);
   }
 
+  function isCurrent(bot, client, generation) {
+    return bot.client === client && bot.generation === generation;
+  }
+
+  function scheduleReconnect(bot, generation) {
+    if (!bot.reconnectEnabled || shuttingDown || bot.state === 'stopping' || bot.state === 'stopped' || bot.retryTimer || !isCurrent(bot, bot.client, generation)) return;
+    // A retry may only replace a client after that exact client emitted a real end.
+    if (bot.client && bot.endGeneration !== generation) return;
+    const delay = Math.min(reconnectInitialDelayMs * (2 ** Math.min(bot.retryCount, 30)), reconnectMaxDelayMs);
+    bot.retryCount += 1;
+    bot.retryTimer = scheduleTimeout(() => {
+      bot.retryTimer = null;
+      if (!bot.reconnectEnabled || shuttingDown || bots.get(bot.id) !== bot || ['stopping', 'stopped'].includes(bot.state)) return;
+      if (!isCurrent(bot, bot.client, generation) || (bot.client && bot.endGeneration !== generation)) return;
+      // The old client is detached only after its real end event.
+      bot.client = null;
+      setState(bot, 'connecting', 'reconnecting', { attempt: bot.retryCount });
+      try { createClient(bot); }
+      catch {
+        bot.lastError = 'START_FAILED';
+        setState(bot, 'error', 'error', { code: 'START_FAILED', message: 'Não foi possível reconectar; uma nova tentativa será feita.' });
+        scheduleReconnect(bot, bot.generation);
+      }
+    }, delay);
+    bot.retryTimer?.unref?.();
+  }
+
+  function requestClientClose(bot, client, generation, reason) {
+    if (!isCurrent(bot, client, generation)) return false;
+    if (bot.closeRequestedGeneration === generation) return true;
+    bot.closeRequestedGeneration = generation;
+    try {
+      if (typeof client.quit === 'function') client.quit(reason);
+      else if (typeof client.end === 'function') client.end();
+      else {
+        bot.closeRequestedGeneration = null;
+        return false;
+      }
+      return true;
+    } catch {
+      bot.closeRequestedGeneration = null;
+      return false;
+    }
+  }
+
   function attach(bot, client) {
+    const generation = ++bot.generation;
     bot.client = client;
+    bot.terminalGeneration = null;
+    bot.endGeneration = null;
+    bot.closeRequestedGeneration = null;
+    const current = () => isCurrent(bot, client, generation);
+    const live = () => current() && bot.terminalGeneration !== generation;
     client.on('connect', () => {
-      if (bot.state === 'connecting') setState(bot, 'connected', 'connected');
+      if (live() && bot.state === 'connecting') {
+        bot.lastError = null;
+        setState(bot, 'connected', 'connected');
+      }
     });
     client.on('login', () => {
-      if (bot.state === 'connecting') setState(bot, 'connected', 'logged_in');
+      if (live() && bot.state === 'connecting') {
+        bot.lastError = null;
+        setState(bot, 'connected', 'logged_in');
+      }
     });
     client.on('spawn', () => {
-      if (['connecting', 'connected', 'spawned'].includes(bot.state)) setState(bot, 'spawned', 'spawned');
+      if (live() && ['connecting', 'connected', 'spawned'].includes(bot.state)) {
+        bot.lastError = null;
+        bot.retryCount = 0;
+        setState(bot, 'spawned', 'spawned');
+      }
     });
     client.on('health', () => {
-      if (bot.state === 'spawned') event(bot, 'health', {
+      if (live() && bot.state === 'spawned') event(bot, 'health', {
         health: Number.isFinite(client.health) ? client.health : null,
         food: Number.isFinite(client.food) ? client.food : null
       });
     });
     client.on('kicked', () => {
-      if (['connecting', 'connected', 'spawned'].includes(bot.state)) setState(bot, 'disconnected', 'kicked');
+      if (!live() || !['connecting', 'connected', 'spawned'].includes(bot.state)) return;
+      bot.terminalGeneration = generation;
+      setState(bot, 'disconnected', 'kicked');
+      if (bot.reconnectEnabled) requestClientClose(bot, client, generation, 'Connection kicked');
     });
     client.on('end', () => {
-      if (bot.state !== 'stopped') setState(bot, 'disconnected', 'disconnected');
+      if (!current() || bot.endGeneration === generation) return;
+      bot.endGeneration = generation;
+      if (!['stopping', 'stopped'].includes(bot.state)) {
+        bot.terminalGeneration = generation;
+        setState(bot, 'disconnected', 'disconnected');
+        scheduleReconnect(bot, generation);
+      }
     });
     client.on('error', () => {
       // Never expose arbitrary protocol/dependency error text: it may contain credentials.
-      if (['connecting', 'connected', 'spawned'].includes(bot.state)) {
-        bot.lastError = 'BOT_ERROR';
-        setState(bot, 'error', 'error', { code: 'BOT_ERROR', message: 'O bot encontrou um erro de conexão.' });
-      }
+      if (!live() || !['connecting', 'connected', 'spawned'].includes(bot.state)) return;
+      bot.terminalGeneration = generation;
+      bot.lastError = 'BOT_ERROR';
+      setState(bot, 'error', 'error', { code: 'BOT_ERROR', message: 'O bot encontrou um erro de conexão.' });
+      if (bot.reconnectEnabled) requestClientClose(bot, client, generation, 'Connection error');
     });
+  }
+
+  function createClient(bot) {
+    const client = bot.factory(bot.clientOptions);
+    if (!client || typeof client.on !== 'function') throw new TypeError('Adaptador de bot inválido.');
+    attach(bot, client);
+  }
+
+  function stopBot(bot, reason) {
+    const hasPendingReconnect = Boolean(bot.retryTimer);
+    const hasUnendedClient = Boolean(bot.client && bot.endGeneration !== bot.generation);
+    if (!ACTIVE_STATES.has(bot.state) && !hasPendingReconnect && !hasUnendedClient) {
+      return Promise.resolve({ botId: bot.id, state: bot.state, stopped: false });
+    }
+    if (bot.stopPromise) return bot.stopPromise;
+
+    bot.reconnectEnabled = false;
+    if (bot.retryTimer) {
+      cancelTimeout(bot.retryTimer);
+      bot.retryTimer = null;
+    }
+    if (!ACTIVE_STATES.has(bot.state)) {
+      if (bot.client) requestClientClose(bot, bot.client, bot.generation, reason);
+      setState(bot, 'stopped', 'stopped');
+      return Promise.resolve({ botId: bot.id, state: bot.state, stopped: true, ...(bot.lastError ? { lastError: bot.lastError } : {}) });
+    }
+
+    bot.state = 'stopping';
+    let finish;
+    const ended = new Promise(resolve => { finish = resolve; });
+    let timer;
+    const finishOnce = () => {
+      if (timer) cancelTimeout(timer);
+      finish();
+    };
+    bot.stopPromise = ended.then(() => {
+      setState(bot, 'stopped', 'stopped');
+      return { botId: bot.id, state: bot.state, stopped: true, ...(bot.lastError ? { lastError: bot.lastError } : {}) };
+    });
+
+    if (!bot.client) finishOnce();
+    else {
+      timer = scheduleTimeout(finishOnce, stopTimeoutMs);
+      timer.unref?.();
+      try { bot.client.once?.('end', finishOnce); }
+      catch {
+        cancelTimeout(timer);
+        bot.lastError = 'STOP_FAILED';
+        finishOnce();
+      }
+    }
+
+    event(bot, 'stopping');
+    if (bot.client && !requestClientClose(bot, bot.client, bot.generation, reason)) bot.lastError = 'STOP_FAILED';
+    return bot.stopPromise;
   }
 
   async function handle(request) {
@@ -130,38 +266,43 @@ export function createEngine({ createBot, createBedrockBot, emit = () => {}, sto
       if (shuttingDown) fail('SHUTTING_DOWN', 'O engine está encerrando.');
       const id = validateBotId(request.botId);
       const options = validateStart(request);
+      // JSONL start accepts reconnect:true to retry forever with capped exponential backoff; omitted/false stays off.
+      if (request.reconnect !== undefined && typeof request.reconnect !== 'boolean') fail('INVALID_ARGUMENT', 'reconnect deve ser um booleano.');
       const botFactory = options.edition === 'java' ? createBot : createBedrockBot;
       if (!botFactory) fail('BEDROCK_UNAVAILABLE', 'Bedrock indisponível: configure um adaptador Bedboo externo por MINE_BOT_BEDBOO_MODULE.');
       const previous = bots.get(id);
-      if (previous && ACTIVE_STATES.has(previous.state)) fail('DUPLICATE_BOT', `Já existe um bot ativo com botId ${id}.`);
-      const bot = { id, edition: options.edition, state: 'connecting', client: null, lastError: null };
+      if (previous && (ACTIVE_STATES.has(previous.state) || previous.retryTimer)) fail('DUPLICATE_BOT', `Já existe um bot ativo ou aguardando reconexão com botId ${id}.`);
+      const bot = {
+        id, edition: options.edition, state: 'connecting', client: null, lastError: null,
+        factory: botFactory, clientOptions: null, generation: 0, terminalGeneration: null, endGeneration: null, closeRequestedGeneration: null,
+        reconnectEnabled: request.reconnect === true, retryCount: 0, retryTimer: null, stopPromise: null
+      };
       bots.set(id, bot);
-      event(bot, 'starting', { edition: options.edition });
-      try {
-        const msaCallback = options.auth.auth === 'microsoft' ? (info = {}) => {
-          const code = safeCode(info.user_code);
-          const url = typeof info.verification_uri === 'string' && /^https:\/\/(?:www\.)?microsoft\.com\//i.test(info.verification_uri)
-            ? info.verification_uri.slice(0, 200) : 'https://www.microsoft.com/link';
-          event(bot, 'authentication_required', {
-            method: 'microsoft', url,
-            ...(code ? { userCode: code } : {}),
-            instructions: 'Conclua a autenticação Microsoft no endereço indicado. O engine não recebe nem registra sua senha.'
-          });
-        } : undefined;
-        const clientOptions = {
-          host: options.host, port: options.port,
-          ...(options.edition === 'java' && options.version !== undefined ? { version: options.version } : {}),
-          username: options.auth.username, auth: options.auth.auth,
-          ...(msaCallback ? { onMsaCode: msaCallback } : {})
-        };
-        const client = botFactory(clientOptions);
-        attach(bot, client);
-      } catch {
+      event(bot, 'starting', { edition: options.edition, ...(bot.reconnectEnabled ? { reconnect: true } : {}) });
+      const msaCallback = options.auth.auth === 'microsoft' ? (info = {}) => {
+        const code = safeCode(info.user_code);
+        const url = typeof info.verification_uri === 'string' && /^https:\/\/(?:www\.)?microsoft\.com\//i.test(info.verification_uri)
+          ? info.verification_uri.slice(0, 200) : 'https://www.microsoft.com/link';
+        event(bot, 'authentication_required', {
+          method: 'microsoft', url,
+          ...(code ? { userCode: code } : {}),
+          instructions: 'Conclua a autenticação Microsoft no endereço indicado. O engine não recebe nem registra sua senha.'
+        });
+      } : undefined;
+      bot.clientOptions = {
+        host: options.host, port: options.port,
+        ...(options.edition === 'java' && options.version !== undefined ? { version: options.version } : {}),
+        username: options.auth.username, auth: options.auth.auth,
+        ...(msaCallback ? { onMsaCode: msaCallback } : {})
+      };
+      try { createClient(bot); }
+      catch {
         bot.lastError = 'START_FAILED';
         setState(bot, 'error', 'error', { code: 'START_FAILED', message: 'Não foi possível iniciar o bot; confira os parâmetros e a disponibilidade do servidor.' });
+        if (bot.reconnectEnabled) scheduleReconnect(bot, bot.generation);
         fail('START_FAILED', 'Não foi possível iniciar o bot.');
       }
-      return { botId: id, state: bot.state, message: 'Conexão iniciada por comando explícito.' };
+      return { botId: id, state: bot.state, message: bot.reconnectEnabled ? 'Conexão iniciada; reconexão automática habilitada.' : 'Conexão iniciada por comando explícito.' };
     }
 
     if (command === 'status') {
@@ -187,43 +328,20 @@ export function createEngine({ createBot, createBedrockBot, emit = () => {}, sto
       const id = validateBotId(request.botId);
       const bot = bots.get(id);
       if (!bot) fail('BOT_NOT_FOUND', `Bot ${id} não encontrado.`);
-      if (!ACTIVE_STATES.has(bot.state)) return { botId: id, state: bot.state, stopped: false };
-      bot.state = 'stopping';
-      event(bot, 'stopping');
-      try {
-        if (typeof bot.client?.quit === 'function') bot.client.quit('Engine stop requested');
-        else if (typeof bot.client?.end === 'function') bot.client.end();
-      } catch {
-        bot.lastError = 'STOP_FAILED';
-      }
-      await new Promise(resolve => {
-        if (!bot.client || bot.state === 'disconnected') return resolve();
-        const timer = setTimeout(resolve, stopTimeoutMs);
-        timer.unref?.();
-        bot.client.once?.('end', () => { clearTimeout(timer); resolve(); });
-      });
-      setState(bot, 'stopped', 'stopped');
-      return { botId: id, state: bot.state, stopped: true, ...(bot.lastError ? { lastError: bot.lastError } : {}) };
+      return stopBot(bot, 'Engine stop requested');
     }
 
     fail('UNKNOWN_COMMAND', 'Comando desconhecido. Use start, stop, status ou send_chat.');
   }
 
-  async function shutdown() {
-    if (shuttingDown) return;
+  function shutdown() {
+    if (shutdownPromise) return shutdownPromise;
     shuttingDown = true;
-    await Promise.all([...bots.values()].filter(bot => ACTIVE_STATES.has(bot.state)).map(async bot => {
-      bot.state = 'stopping';
-      event(bot, 'stopping');
-      try { bot.client?.quit?.('Engine shutdown'); } catch { /* best-effort teardown */ }
-      await new Promise(resolve => {
-        if (!bot.client || bot.state === 'disconnected') return resolve();
-        const timer = setTimeout(resolve, stopTimeoutMs);
-        timer.unref?.();
-        bot.client.once?.('end', () => { clearTimeout(timer); resolve(); });
-      });
-      setState(bot, 'stopped', 'stopped');
-    }));
+    shutdownPromise = Promise.all([...bots.values()]
+      .filter(bot => ACTIVE_STATES.has(bot.state) || bot.retryTimer)
+      .map(bot => stopBot(bot, 'Engine shutdown')))
+      .then(() => undefined);
+    return shutdownPromise;
   }
 
   return { handle, shutdown, maxLineBytes: MAX_LINE };
