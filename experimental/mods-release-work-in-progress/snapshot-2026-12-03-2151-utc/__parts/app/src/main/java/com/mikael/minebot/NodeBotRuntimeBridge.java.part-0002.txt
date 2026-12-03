@@ -1,0 +1,133 @@
+topRequested.get()) enqueueStop(session);
+            return session;
+        } catch (Exception failure) {
+            if (startResponse != null) cancelPending(startResponse);
+            if (commandSent) {
+                // The engine may have accepted this command despite a lost/failed response. Keep
+                // the listener and handle attached until a terminal event or explicit absence.
+                session.discardAfterCleanup.set(true);
+                enqueueStop(session);
+                throw new BotRuntimeBridge.StartPendingException(
+                        "ENGINE_START_OUTCOME_UNKNOWN", session, failure);
+            }
+            sessions.remove(engineId, session);
+            throw failure;
+        }
+    }
+
+    private void ensureRuntimeStarted() throws Exception {
+        synchronized (lifecycleLock) {
+            if (runtimeDead) throw new IllegalStateException("NODE_RUNTIME_UNAVAILABLE");
+            if (runtimeStarted) return;
+            runtimeStarted = true;
+            try {
+                runtime = new AndroidNodeRuntime(appContext, new AndroidNodeRuntime.Listener() {
+                    @Override public void onReady() {
+                        if (!runtimeDead) ready.complete(null);
+                    }
+
+                    @Override public void onMessage(String jsonLine) { handleMessage(jsonLine); }
+
+                    @Override public void onError(String code) { failRuntime(code); }
+
+                    @Override public void onStopped(int exitCode) {
+                        failRuntime("NODE_STOPPED_" + exitCode);
+                    }
+                });
+                runtime.start();
+            } catch (RuntimeException | LinkageError failure) {
+                failRuntime("NODE_START_FAILED");
+                throw new IllegalStateException("NODE_START_FAILED", failure);
+            }
+        }
+    }
+
+    private String nextRequestId() { return "bridge-" + requestIds.incrementAndGet(); }
+
+    private CompletableFuture<JSONObject> request(JSONObject command) {
+        String id = command.optString("id", null);
+        if (id == null || id.isEmpty()) return failedFuture(new IllegalArgumentException("Missing request id"));
+        CompletableFuture<JSONObject> result = new CompletableFuture<>();
+        responses.put(id, result);
+        try {
+            writes.execute(() -> {
+                if (runtimeDead || !runtime.send(command.toString())) {
+                    CompletableFuture<JSONObject> pending = responses.remove(id);
+                    if (pending != null) pending.completeExceptionally(
+                            new IllegalStateException(runtimeFailure == null ? "NODE_SEND_FAILED" : runtimeFailure));
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            responses.remove(id, result);
+            result.completeExceptionally(new IllegalStateException("NODE_BRIDGE_CLOSED", rejected));
+        }
+        return result;
+    }
+
+    private void handleMessage(String jsonLine) {
+        final JSONObject message;
+        try {
+            message = new JSONObject(jsonLine);
+        } catch (JSONException malformed) {
+            failRuntime("NODE_PROTOCOL_ERROR");
+            return;
+        }
+        String type = message.optString("type", "");
+        if ("response".equals(type)) {
+            String id = message.optString("id", "");
+            CompletableFuture<JSONObject> response = responses.remove(id);
+            if (response != null) response.complete(message);
+            return;
+        }
+        if ("event".equals(type)) {
+            handleEngineEvent(message);
+            return;
+        }
+        if ("fatal".equals(type)) {
+            failRuntime("NODE_ENGINE_FATAL");
+        }
+    }
+
+    private void handleEngineEvent(JSONObject message) {
+        String engineId = message.optString("botId", "");
+        String event = message.optString("event", "");
+        if (!ENGINE_EVENTS.contains(event)) return;
+        Session session = sessions.get(engineId);
+        if (session == null || session.terminal.get()) return;
+        String state = message.optString("state", "");
+        if (state.isEmpty() || state.length() > 64) state = null;
+        String text = message.optString("message", "");
+        if (text.length() > 500) text = text.substring(0, 500);
+        String code = "RUNTIME_" + event.toUpperCase(Locale.US);
+        if ("stopped".equals(event)) {
+            if (!"stopped".equals(state)) return;
+            if (!session.terminal.compareAndSet(false, true)) return;
+            sessions.remove(engineId, session);
+        }
+        notifyListener(session, code, state, text.isEmpty() ? null : text);
+    }
+
+    private void failRuntime(String code) {
+        Runnable ownershipListener;
+        synchronized (lifecycleLock) {
+            if (runtimeDead) return;
+            runtimeDead = true;
+            runtimeFailure = code == null ? "NODE_RUNTIME_FAILED" : code;
+            ownershipListener = runtimeOwnershipListener;
+        }
+        notifyOwnershipEnded(ownershipListener);
+        ready.completeExceptionally(new IllegalStateException(runtimeFailure));
+        IllegalStateException failure = new IllegalStateException(runtimeFailure);
+        for (Map.Entry<String, CompletableFuture<JSONObject>> entry : responses.entrySet()) {
+            if (responses.remove(entry.getKey(), entry.getValue())) entry.getValue().completeExceptionally(failure);
+        }
+        // Node exit is not proof that each Mineflayer client emitted a terminal event. Keep
+        // sessions managed and report only the confirmed loss of the shared engine process.
+        for (Session session : sessions.values()) {
+            if (!session.terminal.get()) notifyListener(session, "RUNTIME_ENGINE_UNAVAILABLE", null, runtimeFailure);
+        }
+    }
+
+    private void enqueueStop(Session session) {
+        if (session.terminal.get() || !session.stopQueued.compareAndSet(false, true)) return;
+        if (runti
