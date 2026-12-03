@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { createEngine } from '../src/engine.mjs';
+
+function harness() {
+  const clients = [];
+  const output = [];
+  const engine = createEngine({
+    emit: value => output.push(value),
+    createBot: options => {
+      const client = new EventEmitter();
+      client.options = options;
+      client.chatLog = [];
+      client.chat = message => client.chatLog.push(message);
+      client.quit = () => client.emit('end');
+      clients.push(client);
+      return client;
+    }
+  });
+  return { engine, clients, output };
+}
+const offline = { type: 'offline', username: 'Mikael_Test' };
+const start = (botId = 'alpha', extra = {}) => ({ command: 'start', botId, edition: 'java', host: 'localhost', auth: offline, ...extra });
+
+test('starts Java bot explicitly with validated options and emits lifecycle updates', async () => {
+  const { engine, clients, output } = harness();
+  const result = await engine.handle(start());
+  assert.equal(result.state, 'connecting');
+  assert.equal(clients.length, 1);
+  assert.equal(clients[0].options.auth, 'offline');
+  assert.equal(clients[0].options.username, 'Mikael_Test');
+  clients[0].emit('connect');
+  clients[0].emit('spawn');
+  assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'spawned');
+  assert.deepEqual(output.map(item => item.event), ['starting', 'connected', 'spawned']);
+});
+
+test('reports Bedrock unavailable without an injected Bedboo adapter', async () => {
+  const { engine, clients } = harness();
+  await assert.rejects(engine.handle({ command: 'start', botId: 'alpha', edition: 'bedrock', host: 'localhost', username: 'BedrockBot' }), { code: 'BEDROCK_UNAVAILABLE' });
+  assert.equal(clients.length, 0);
+  assert.deepEqual(await engine.handle({ command: 'status' }), { bots: [] });
+});
+
+test('starts Bedrock through injected adapter with official default port and common events', async () => {
+  const clients = [];
+  const output = [];
+  const engine = createEngine({
+    createBot: () => { throw new Error('Java factory must not run'); },
+    createBedrockBot: options => {
+      const client = new EventEmitter();
+      client.options = options;
+      client.health = 18;
+      client.food = 17;
+      clients.push(client);
+      return client;
+    },
+    emit: value => output.push(value)
+  });
+  const result = await engine.handle({ command: 'start', botId: 'bedrock-1', edition: 'bedrock', host: 'bds.example', username: 'BedrockBot' });
+  assert.equal(result.state, 'connecting');
+  assert.deepEqual(clients[0].options, { host: 'bds.example', port: 19132, username: 'BedrockBot', auth: 'offline' });
+  assert.deepEqual(output[0], { type: 'event', botId: 'bedrock-1', event: 'starting', state: 'connecting', edition: 'bedrock' });
+
+  clients[0].emit('login');
+  clients[0].emit('connect');
+  clients[0].emit('spawn');
+  clients[0].emit('health');
+  clients[0].emit('kicked', 'untrusted-token=must-not-leak');
+  clients[0].emit('end');
+  assert.deepEqual(output.map(item => item.event), ['starting', 'logged_in', 'spawned', 'health', 'kicked', 'disconnected']);
+  assert.equal(output.find(item => item.event === 'health').health, 18);
+  assert.equal(JSON.stringify(output).includes('must-not-leak'), false);
+  assert.equal((await engine.handle({ command: 'status', botId: 'bedrock-1' })).state, 'disconnected');
+});
+
+test('validates Bedrock usernames and refuses unverified version/auth options', async () => {
+  const { engine, clients } = harness();
+  const bedrock = { command: 'start', botId: 'bedrock', edition: 'bedrock', host: 'localhost', username: 'BedrockBot' };
+  await assert.rejects(engine.handle({ ...bedrock, username: '12345678901234567' }), { code: 'INVALID_ARGUMENT' });
+  await assert.rejects(engine.handle({ ...bedrock, username: 'bad\nname' }), { code: 'INVALID_ARGUMENT' });
+  await assert.rejects(engine.handle({ ...bedrock, version: '1.21.1' }), { code: 'INVALID_ARGUMENT' });
+  await assert.rejects(engine.handle({ ...bedrock, auth: 'mojang' }), { code: 'INVALID_ARGUMENT' });
+  assert.equal(clients.length, 0);
+});
+
+test('passes only documented Bedrock Microsoft auth and redacts callbacks/errors', async () => {
+  const output = [];
+  let client;
+  const engine = createEngine({
+    createBot: () => { throw new Error('Java factory must not run'); },
+    createBedrockBot: options => { client = new EventEmitter(); client.options = options; return client; },
+    emit: value => output.push(value)
+  });
+  await engine.handle({ command: 'start', botId: 'bedrock-ms', edition: 'bedrock', host: 'bds.example', username: 'cache-key', auth: 'microsoft' });
+  assert.equal(client.options.auth, 'microsoft');
+  assert.equal(client.options.username, 'cache-key');
+  assert.equal(typeof client.options.onMsaCode, 'function');
+  client.options.onMsaCode({ user_code: 'ABCD-EFGH', verification_uri: 'https://www.microsoft.com/link' });
+  client.emit('error', new Error('refre
