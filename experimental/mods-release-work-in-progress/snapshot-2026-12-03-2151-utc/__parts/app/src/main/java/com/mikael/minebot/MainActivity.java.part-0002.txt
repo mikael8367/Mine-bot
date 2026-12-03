@@ -1,0 +1,118 @@
+ final ArrayList<String> draftNewModJarUris = new ArrayList<>();
+    private LinearLayout modJarList;
+    private Button modJarPickerButton;
+    private TextView modJarEditionNote;
+    private EditText nameField, hostField, portField, customVersionField, bedrockVersionField;
+    private Spinner versionSpinner, editionSpinner;
+    private CheckBox reconnectCheckBox;
+
+    private static final class LogEvent {
+        final long timestamp;
+        final String code;
+        final String profileId;
+        LogEvent(long timestamp, String code) { this(timestamp, code, null); }
+        LogEvent(long timestamp, String code, String profileId) {
+            this.timestamp = timestamp; this.code = code; this.profileId = profileId;
+        }
+    }
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        loadLogEvents();
+        try {
+            releaseCatalog = new MinecraftReleaseCatalog(this);
+            javaReleaseVersions = new ArrayList<>(releaseCatalog.readCached());
+        } catch (RuntimeException ignored) {
+            releaseCatalog = null;
+            releaseCatalogError = "O cache local do catálogo não está disponível.";
+        }
+        if (state == null) recordLogEvent("APP_OPENED");
+        try {
+            profileStore = new ProfileStore(this);
+        } catch (RuntimeException e) {
+            profileStore = null;
+            storeError = e.getMessage() == null ? "falha ao abrir armazenamento" : e.getMessage();
+            recordLogEvent("PROFILE_READ_FAILED");
+        }
+        if (state != null) {
+            String savedTab = state.getString("tab");
+            currentTab = TAB_BOTS.equals(savedTab) ? TAB_BOTS
+                    : TAB_SETTINGS.equals(savedTab) ? TAB_SETTINGS
+                    : TAB_LOGS.equals(savedTab) ? TAB_LOGS : TAB_HOME;
+            draftId = state.getString("draftId");
+            draftName = state.getString("draftName", "");
+            draftHost = state.getString("draftHost", "");
+            draftPort = state.getString("draftPort", "25565");
+            draftVersion = state.getString("draftVersion", "1.21.1");
+            draftCustomVersion = state.getString("draftCustomVersion", "");
+            draftBedrockVersion = state.getString("draftBedrockVersion", "1.21.1");
+            draftEdition = state.getString("draftEdition", "JAVA");
+            if (!"BEDROCK".equals(draftEdition)) draftEdition = "JAVA";
+            draftDirty = state.getBoolean("draftDirty", false);
+            draftAutoReconnect = state.getBoolean("draftAutoReconnect", false);
+            customVersionSelected = state.getBoolean("customVersionSelected", false);
+            ArrayList<String> restoredModJars = state.getStringArrayList("draftModJarUris");
+            if (restoredModJars != null) draftModJarUris.addAll(restoredModJars);
+            ArrayList<String> restoredNewModJars = state.getStringArrayList("draftNewModJarUris");
+            if (restoredNewModJars != null) draftNewModJarUris.addAll(restoredNewModJars);
+        }
+        showScreen();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        captureDraft();
+        state.putString("tab", currentTab);
+        state.putString("draftId", draftId);
+        state.putString("draftName", draftName);
+        state.putString("draftHost", draftHost);
+        state.putString("draftPort", draftPort);
+        state.putString("draftVersion", draftVersion);
+        state.putString("draftCustomVersion", draftCustomVersion);
+        state.putString("draftBedrockVersion", draftBedrockVersion);
+        state.putString("draftEdition", draftEdition);
+        state.putBoolean("draftDirty", draftDirty);
+        state.putBoolean("draftAutoReconnect", draftAutoReconnect);
+        state.putBoolean("customVersionSelected", customVersionSelected);
+        state.putStringArrayList("draftModJarUris", new ArrayList<>(draftModJarUris));
+        state.putStringArrayList("draftNewModJarUris", new ArrayList<>(draftNewModJarUris));
+        super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_PICK_MOD_JARS || resultCode != RESULT_OK || data == null) return;
+        int returnedFlags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        ArrayList<Uri> picked = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                Uri uri = data.getClipData().getItemAt(i).getUri();
+                if (uri != null) picked.add(uri);
+            }
+        } else if (data.getData() != null) {
+            picked.add(data.getData());
+        }
+        int added = 0;
+        int rejected = 0;
+        for (Uri uri : picked) {
+            if (!isJarDocument(uri)) { rejected++; continue; }
+            String value = uri.toString();
+            if (draftModJarUris.contains(value)) continue;
+            try {
+                int grantFlags = returnedFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                if (grantFlags == 0) { rejected++; continue; }
+                getContentResolver().takePersistableUriPermission(uri, grantFlags);
+                draftModJarUris.add(value);
+                draftNewModJarUris.add(value);
+                added++;
+            } catch (SecurityException | IllegalArgumentException e) {
+                rejected++;
+            }
+        }
+        if (added > 0) draftDirty = true;
+        renderModJarList();
+        if (added == 0 && rejected == 0) toast("Nenhum arquivo novo foi selecionado.");
+        else if (rejected > 0) toast(added + " JAR(s) adicionado(s); " 
