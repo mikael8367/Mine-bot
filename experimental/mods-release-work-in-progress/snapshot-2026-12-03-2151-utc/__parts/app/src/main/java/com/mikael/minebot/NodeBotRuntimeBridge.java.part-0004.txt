@@ -1,0 +1,35 @@
+          if (cause instanceof Exception) throw (Exception) cause;
+            throw new IllegalStateException("NODE_RUNTIME_FAILED", cause);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        }
+    }
+
+    private static <T> CompletableFuture<T> failedFuture(Throwable failure) {
+        CompletableFuture<T> future = new CompletableFuture<>();
+        future.completeExceptionally(failure);
+        return future;
+    }
+
+    private final class Session implements RuntimeHandle {
+        final String engineId;
+        volatile EventListener listener;
+        final AtomicBoolean accepted = new AtomicBoolean(false);
+        final AtomicBoolean stopRequested = new AtomicBoolean(false);
+        final AtomicBoolean stopQueued = new AtomicBoolean(false);
+        final AtomicBoolean terminal = new AtomicBoolean(false);
+        final AtomicBoolean discardAfterCleanup = new AtomicBoolean(false);
+
+        Session(String engineId, EventListener listener) {
+            this.engineId = engineId;
+            this.listener = listener;
+        }
+
+        @Override public void stop() {
+            if (terminal.get()) return;
+            stopRequested.set(true);
+            if (accepted.get()) enqueueStop(this);
+        }
+    }
+}

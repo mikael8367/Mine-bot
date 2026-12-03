@@ -1,0 +1,120 @@
+meDead) {
+            session.stopQueued.set(false);
+            notifyListener(session, "RUNTIME_STOP_FAILED", null,
+                    "O engine não está disponível para confirmar a parada.");
+            return;
+        }
+        try {
+            JSONObject command = new JSONObject();
+            command.put("command", "stop");
+            command.put("id", nextRequestId());
+            command.put("botId", session.engineId);
+            request(command).whenComplete((response, failure) -> {
+                if (failure != null) {
+                    session.stopQueued.set(false);
+                    if (!session.terminal.get()) notifyListener(session, "RUNTIME_STOP_FAILED", null,
+                            "O engine não confirmou o pedido de parada.");
+                    return;
+                }
+                if (!response.optBoolean("ok", false)) {
+                    session.stopQueued.set(false);
+                    JSONObject error = response.optJSONObject("error");
+                    if (session.discardAfterCleanup.get() && error != null
+                            && "BOT_NOT_FOUND".equals(error.optString("code", ""))) {
+                        discardFailedStart(session);
+                        return;
+                    }
+                    if (!session.terminal.get()) notifyListener(session, "RUNTIME_STOP_FAILED", null,
+                            "O engine recusou o pedido de parada.");
+                    return;
+                }
+                JSONObject result = response.optJSONObject("result");
+                if (result == null || !session.engineId.equals(result.optString("botId", null))) {
+                    session.stopQueued.set(false);
+                    notifyListener(session, "RUNTIME_STOP_FAILED", null,
+                            "Resposta de parada inválida; o estado do bot permanece desconhecido.");
+                    return;
+                }
+                boolean stopped = result.optBoolean("stopped", false);
+                String state = result.optString("state", null);
+                if (stopped && !"stopped".equals(state)) {
+                    session.stopQueued.set(false);
+                    notifyListener(session, "RUNTIME_STOP_FAILED", state,
+                            "Resposta de parada sem estado terminal confirmado.");
+                    return;
+                }
+                if (!stopped && !session.terminal.get()) {
+                    session.stopQueued.set(false);
+                    // State labels alone are not proof that the session/retry is gone. Retain the
+                    // handle and let a later terminal event or explicit BOT_NOT_FOUND resolve it.
+                    notifyListener(session, "RUNTIME_STOP_UNCONFIRMED", state,
+                            "O engine ainda não confirmou a parada do bot.");
+                }
+            });
+        } catch (JSONException failure) {
+            session.stopQueued.set(false);
+            notifyListener(session, "RUNTIME_STOP_FAILED", null,
+                    "Não foi possível montar o pedido de parada.");
+        }
+    }
+
+    private static RuntimeException engineRejection(JSONObject error) {
+        String code = error == null ? "UNKNOWN" : error.optString("code", "UNKNOWN");
+        if (code.length() > 32 || !code.matches("[A-Za-z0-9_-]+")) code = "UNKNOWN";
+        // Engine error text is intentionally not forwarded across this boundary.
+        return new IllegalStateException("ENGINE_REJECTED_" + code);
+    }
+
+    private static boolean isPreAcceptanceError(JSONObject error) {
+        if (error == null) return false;
+        String code = error.optString("code", "");
+        // These engine errors are raised before a bot is inserted into its session map.
+        return "INVALID_REQUEST".equals(code) || "CREDENTIALS_FORBIDDEN".equals(code)
+                || "INVALID_ARGUMENT".equals(code) || "SHUTTING_DOWN".equals(code)
+                || "BEDROCK_UNAVAILABLE".equals(code) || "DUPLICATE_BOT".equals(code)
+                || "UNKNOWN_COMMAND".equals(code);
+    }
+
+    private void cancelPending(CompletableFuture<JSONObject> pending) {
+        for (Map.Entry<String, CompletableFuture<JSONObject>> entry : responses.entrySet()) {
+            if (entry.getValue() == pending && responses.remove(entry.getKey(), pending)) {
+                pending.completeExceptionally(new IllegalStateException("ENGINE_REQUEST_ABANDONED"));
+                return;
+            }
+        }
+    }
+
+    private static void notifyListener(Session session, String event, String state, String message) {
+        EventListener listener = session.listener;
+        if (listener == null) return;
+        try {
+            listener.onEvent(event, state, message);
+        } catch (RuntimeException ignored) {
+            // Runtime callbacks must not terminate the shared Node process reader.
+        }
+    }
+
+    private void discardFailedStart(Session session) {
+        if (session.discardAfterCleanup.get()
+                && session.terminal.compareAndSet(false, true)) {
+            sessions.remove(session.engineId, session);
+            notifyListener(session, "RUNTIME_STOPPED", "stopped",
+                    "O engine confirmou que a sessão não foi criada.");
+        }
+    }
+
+    private static boolean isKnownState(String state) {
+        return "connecting".equals(state) || "connected".equals(state)
+                || "spawned".equals(state) || "stopping".equals(state)
+                || "disconnected".equals(state) || "error".equals(state) || "stopped".equals(state);
+    }
+
+    private static <T> T await(CompletableFuture<T> future, long timeoutSeconds, String timeoutCode)
+            throws Exception {
+        try {
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            throw new IllegalStateException(timeoutCode, timeout);
+        } catch (ExecutionException failure) {
+            Throwable cause = failure.getCause();
+  
