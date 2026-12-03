@@ -18,6 +18,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -35,12 +36,19 @@ import java.util.Locale;
 import java.util.UUID;
 
 public final class MainActivity extends Activity {
-    private static final int BG = Color.rgb(18, 24, 33);
-    private static final int SURFACE = Color.rgb(29, 38, 51);
-    private static final int TEXT = Color.rgb(235, 240, 245);
-    private static final int MUTED = Color.rgb(177, 190, 204);
+    // Palette based on the supplied Mine-bot mockup: near-black canvas, graphite cards, gold actions.
+    private static final int BG = Color.rgb(16, 17, 19);
+    private static final int SURFACE = Color.rgb(30, 31, 34);
+    private static final int SURFACE_RAISED = Color.rgb(39, 40, 43);
+    private static final int OUTLINE = Color.rgb(57, 58, 61);
+    private static final int ACCENT = Color.rgb(245, 186, 33);
+    private static final int ACCENT_DARK = Color.rgb(31, 26, 13);
+    private static final int TEXT = Color.rgb(242, 242, 240);
+    private static final int MUTED = Color.rgb(164, 165, 167);
+    private static final int DANGER = Color.rgb(219, 103, 91);
     private static final String TAB_HOME = "home";
     private static final String TAB_BOTS = "bots";
+    private static final String TAB_SETTINGS = "settings";
     private static final String TAB_LOGS = "logs";
     private static final String LOG_PREFERENCES = "minebot_local_events";
     private static final String LOGS_KEY = "events_json";
@@ -86,7 +94,9 @@ public final class MainActivity extends Activity {
         }
         if (state != null) {
             String savedTab = state.getString("tab");
-            currentTab = TAB_BOTS.equals(savedTab) ? TAB_BOTS : TAB_LOGS.equals(savedTab) ? TAB_LOGS : TAB_HOME;
+            currentTab = TAB_BOTS.equals(savedTab) ? TAB_BOTS
+                    : TAB_SETTINGS.equals(savedTab) ? TAB_SETTINGS
+                    : TAB_LOGS.equals(savedTab) ? TAB_LOGS : TAB_HOME;
             draftId = state.getString("draftId");
             draftName = state.getString("draftName", "");
             draftHost = state.getString("draftHost", "");
@@ -121,16 +131,45 @@ public final class MainActivity extends Activity {
     private int dp(int n) { return (int) (n * getResources().getDisplayMetrics().density + 0.5f); }
     private TextView text(String value, int size) {
         TextView v = new TextView(this);
-        v.setText(value); v.setTextColor(TEXT); v.setTextSize(size); v.setPadding(0, dp(6), 0, dp(6));
+        v.setText(value); v.setTextColor(TEXT); v.setTextSize(size); v.setPadding(0, dp(5), 0, dp(5));
+        v.setIncludeFontPadding(true);
         return v;
     }
+    private GradientDrawable shape(int color, int radius, int strokeColor) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color); bg.setCornerRadius(dp(radius));
+        if (strokeColor != Color.TRANSPARENT) bg.setStroke(dp(1), strokeColor);
+        return bg;
+    }
     private Button button(String label) {
-        Button v = new Button(this); v.setText(label); v.setAllCaps(false); v.setMinHeight(dp(48)); return v;
+        Button v = new Button(this); v.setText(label); v.setAllCaps(false);
+        v.setTextColor(ACCENT_DARK); v.setTextSize(14); v.setTypeface(null, android.graphics.Typeface.BOLD);
+        v.setMinHeight(dp(46)); v.setPadding(dp(14), dp(7), dp(14), dp(7));
+        v.setBackground(shape(ACCENT, 12, Color.TRANSPARENT)); v.setElevation(0);
+        return v;
+    }
+    private Button quietButton(String label) {
+        Button v = button(label); v.setTextColor(TEXT); v.setBackground(shape(SURFACE_RAISED, 12, OUTLINE)); return v;
+    }
+    private ArrayAdapter<String> spinnerAdapter(String[] values) {
+        return new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, Arrays.asList(values)) {
+            @Override public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView item = (TextView) super.getView(position, convertView, parent);
+                item.setTextColor(TEXT); item.setTextSize(14); item.setPadding(dp(12), dp(10), dp(12), dp(10));
+                return item;
+            }
+            @Override public View getDropDownView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView item = (TextView) super.getDropDownView(position, convertView, parent);
+                item.setTextColor(TEXT); item.setTextSize(14); item.setPadding(dp(14), dp(12), dp(14), dp(12));
+                item.setBackgroundColor(SURFACE_RAISED);
+                return item;
+            }
+        };
     }
     private LinearLayout vertical() { LinearLayout v = new LinearLayout(this); v.setOrientation(LinearLayout.VERTICAL); return v; }
     private LinearLayout card() {
-        LinearLayout v = vertical(); v.setPadding(dp(14), dp(10), dp(14), dp(10));
-        GradientDrawable bg = new GradientDrawable(); bg.setColor(SURFACE); bg.setCornerRadius(dp(12)); v.setBackground(bg); return v;
+        LinearLayout v = vertical(); v.setPadding(dp(16), dp(13), dp(16), dp(13));
+        v.setBackground(shape(SURFACE, 16, OUTLINE)); return v;
     }
     private void addBlock(View v) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.bottomMargin = dp(12); content.addView(v, p);
@@ -164,17 +203,54 @@ public final class MainActivity extends Activity {
         versionSpinner = null; editionSpinner = null;
         loadProfiles();
         LinearLayout root = vertical(); root.setBackgroundColor(BG);
+
+        LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(18), dp(10), dp(16), dp(10)); header.setBackgroundColor(BG);
+        ImageView logo = new ImageView(this); logo.setImageResource(R.drawable.ic_mine_bot);
+        logo.setContentDescription("Ícone do Mine-bot");
+        LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(dp(42), dp(42));
+        logoParams.rightMargin = dp(12); header.addView(logo, logoParams);
+        LinearLayout brand = vertical();
+        TextView title = text("Mine-bot", 20); title.setTypeface(null, android.graphics.Typeface.BOLD); title.setPadding(0, 0, 0, 0);
+        TextView subtitle = text("Perfis locais", 12); subtitle.setTextColor(MUTED); subtitle.setPadding(0, 0, 0, 0);
+        brand.addView(title); brand.addView(subtitle);
+        header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
+        Button settings = quietButton("⚙"); settings.setTextSize(21); settings.setContentDescription("Servidores e configurações");
+        settings.setMinWidth(dp(48)); settings.setOnClickListener(v -> navigate(TAB_SETTINGS));
+        header.addView(settings, new LinearLayout.LayoutParams(dp(48), dp(46)));
+        root.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true);
-        content = vertical(); content.setPadding(dp(20), dp(16), dp(20), dp(18)); scroll.addView(content);
+        scroll.setClipToPadding(false);
+        content = vertical(); content.setPadding(dp(18), dp(12), dp(18), dp(18)); scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout nav = new LinearLayout(this); nav.setGravity(Gravity.CENTER); nav.setPadding(dp(10), dp(4), dp(10), dp(4)); nav.setBackgroundColor(SURFACE);
-        Button home = button("Início"), bots = button("Bots"), logs = button("Logs");
-        home.setEnabled(!TAB_HOME.equals(currentTab)); bots.setEnabled(!TAB_BOTS.equals(currentTab)); logs.setEnabled(!TAB_LOGS.equals(currentTab));
-        home.setOnClickListener(v -> navigate(TAB_HOME)); bots.setOnClickListener(v -> navigate(TAB_BOTS)); logs.setOnClickListener(v -> navigate(TAB_LOGS));
-        nav.addView(home, new LinearLayout.LayoutParams(0, -2, 1)); nav.addView(bots, new LinearLayout.LayoutParams(0, -2, 1));
-        nav.addView(logs, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(nav); setContentView(root);
-        if (TAB_BOTS.equals(currentTab)) showBots(); else if (TAB_LOGS.equals(currentTab)) showLogs(); else showHome();
+
+        LinearLayout nav = new LinearLayout(this); nav.setGravity(Gravity.CENTER); nav.setPadding(dp(7), dp(6), dp(7), dp(6));
+        nav.setBackgroundColor(SURFACE); nav.setElevation(dp(5));
+        addNavItem(nav, "⌂\nInício", TAB_HOME, "Início");
+        addNavItem(nav, "▦\nBots", TAB_BOTS, "Bots");
+        addNavItem(nav, "⚙\nServidores", TAB_SETTINGS, "Servidores e configurações");
+        addNavItem(nav, "≡\nLogs", TAB_LOGS, "Logs");
+        root.addView(nav, new LinearLayout.LayoutParams(-1, -2));
+        setContentView(root);
+        root.setAlpha(0f); root.animate().alpha(1f).setDuration(180).start();
+        if (TAB_BOTS.equals(currentTab)) showBots();
+        else if (TAB_SETTINGS.equals(currentTab)) showSettings();
+        else if (TAB_LOGS.equals(currentTab)) showLogs();
+        else showHome();
+    }
+
+    private void addNavItem(LinearLayout nav, String label, String tab, String description) {
+        TextView item = new TextView(this); item.setText(label); item.setGravity(Gravity.CENTER);
+        item.setTextSize(11); item.setLineSpacing(0f, 0.95f); item.setContentDescription(description);
+        boolean selected = tab.equals(currentTab);
+        item.setTextColor(selected ? ACCENT : MUTED);
+        item.setTypeface(null, selected ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        item.setPadding(dp(2), dp(7), dp(2), dp(7));
+        item.setBackground(shape(selected ? ACCENT_DARK : Color.TRANSPARENT, 12,
+                selected ? Color.rgb(106, 80, 18) : Color.TRANSPARENT));
+        item.setOnClickListener(v -> { if (!selected) navigate(tab); });
+        nav.addView(item, new LinearLayout.LayoutParams(0, dp(54), 1));
     }
 
     private void navigate(String tab) {
@@ -196,18 +272,72 @@ public final class MainActivity extends Activity {
     }
 
     private void showHome() {
-        content.addView(text("Mine-bot", 28));
-        content.addView(text("Perfis locais para organizar configurações de servidores.", 16));
-        LinearLayout summary = card(); summary.addView(text("Perfis salvos: " + profiles.size(), 20));
-        summary.addView(text("Um perfil é somente uma configuração local — não representa um bot conectado.", 15));
-        Button open = button("Ver e gerenciar perfis"); open.setOnClickListener(v -> navigate(TAB_BOTS)); summary.addView(open); addBlock(summary);
+        TextView greeting = text("Painel", 26); greeting.setTypeface(null, android.graphics.Typeface.BOLD);
+        content.addView(greeting);
+        TextView intro = text("Gerencie seus perfis de servidor em um só lugar.", 14); intro.setTextColor(MUTED); content.addView(intro);
+
+        LinearLayout status = card();
+        LinearLayout statusLine = new LinearLayout(this); statusLine.setGravity(Gravity.CENTER_VERTICAL);
+        TextView marker = text("●", 18); marker.setTextColor(ACCENT); marker.setPadding(0, 0, dp(10), 0);
+        statusLine.addView(marker);
+        TextView stopped = text("Parado", 20); stopped.setTypeface(null, android.graphics.Typeface.BOLD); statusLine.addView(stopped);
+        status.addView(statusLine);
+        TextView explanation = text("Nenhum bot conectado. A conexão ainda não está disponível nesta versão.", 13);
+        explanation.setTextColor(MUTED); status.addView(explanation);
+        View divider = new View(this); divider.setBackgroundColor(OUTLINE);
+        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(-1, dp(1)); dividerParams.topMargin = dp(8); dividerParams.bottomMargin = dp(8);
+        status.addView(divider, dividerParams);
+        TextView count = text("PERFIS SALVOS    " + (storeError == null ? String.valueOf(profiles.size()) : "Indisponível"), 13);
+        count.setTextColor(ACCENT); count.setTypeface(null, android.graphics.Typeface.BOLD); status.addView(count);
+        Button open = button("Gerenciar perfis"); open.setOnClickListener(v -> navigate(TAB_BOTS)); status.addView(open);
+        addBlock(status);
+
         showStoreError();
-        content.addView(text("A conexão e a execução de bots ainda não foram implementadas. A versão é apenas configuração; não há login nem campo de senha.", 14));
+        if (storeError == null && !profiles.isEmpty()) {
+            TextView section = text("Perfis recentes", 18); section.setTypeface(null, android.graphics.Typeface.BOLD); content.addView(section);
+            int shown = Math.min(3, profiles.size());
+            for (int i = 0; i < shown; i++) {
+                BotProfile profile = profiles.get(i);
+                LinearLayout item = card();
+                item.addView(text(profile == null || profile.name == null ? "Perfil inválido" : profile.name, 16));
+                if (profile != null) {
+                    TextView info = text(("BEDROCK".equals(profile.edition) ? "Bedrock" : "Java") + "  •  "
+                            + (profile.host == null ? "sem endereço" : profile.host) + ":" + profile.port, 13);
+                    info.setTextColor(MUTED); item.addView(info);
+                    TextView local = text("Configuração local · desconectado", 12); local.setTextColor(MUTED); item.addView(local);
+                }
+                addBlock(item);
+            }
+        }
+    }
+
+    private void showSettings() {
+        TextView heading = text("Servidores e configurações", 24); heading.setTypeface(null, android.graphics.Typeface.BOLD);
+        content.addView(heading);
+        TextView intro = text("Estado atual do aplicativo", 14); intro.setTextColor(MUTED); content.addView(intro);
+        LinearLayout connection = card();
+        connection.addView(text("Conexão", 18));
+        TextView state = text("Não conectada", 15); state.setTextColor(ACCENT); connection.addView(state);
+        TextView note = text("O aplicativo Android ainda não inicia nem conecta bots. Não há serviço de rede ativo nem status de servidor para exibir.", 13);
+        note.setTextColor(MUTED); connection.addView(note); addBlock(connection);
+        LinearLayout local = card();
+        local.addView(text("Perfis neste aparelho", 18));
+        TextView count = text(storeError == null
+                ? profiles.size() + (profiles.size() == 1 ? " perfil salvo" : " perfis salvos")
+                : "Não foi possível ler os perfis salvos.", 14);
+        count.setTextColor(MUTED); local.addView(count);
+        Button manage = button("Abrir perfis"); manage.setOnClickListener(v -> navigate(TAB_BOTS)); local.addView(manage);
+        addBlock(local);
+        showStoreError();
+        LinearLayout privacy = card();
+        privacy.addView(text("Privacidade", 17));
+        TextView privacyText = text("As configurações são armazenadas localmente. Não informe senhas nos perfis.", 13);
+        privacyText.setTextColor(MUTED); privacy.addView(privacyText); addBlock(privacy);
     }
 
     private void showLogs() {
-        content.addView(text("Logs", 26));
-        content.addView(text("Eventos locais do próprio aplicativo. Ainda não há eventos do motor de jogo, que não foi integrado.", 15));
+        TextView heading = text("Logs", 26); heading.setTypeface(null, android.graphics.Typeface.BOLD); content.addView(heading);
+        TextView subtitle = text("Eventos locais do aplicativo; não são eventos de conexão.", 14); subtitle.setTextColor(MUTED); content.addView(subtitle);
         if (logStorageError != null) {
             LinearLayout warning = card();
             warning.addView(text(logStorageError, 14));
@@ -290,8 +420,8 @@ public final class MainActivity extends Activity {
     }
 
     private void showBots() {
-        content.addView(text("Bots e perfis", 26));
-        content.addView(text("Gerencie vários perfis locais. Eles não são bots conectados.", 15));
+        TextView heading = text("Bots", 26); heading.setTypeface(null, android.graphics.Typeface.BOLD); content.addView(heading);
+        TextView subtitle = text("Perfis locais de Java e Bedrock. Não indicam bots conectados.", 14); subtitle.setTextColor(MUTED); content.addView(subtitle);
         showStoreError();
         if (storeError == null && profiles.isEmpty()) addBlock(text("Ainda não há perfis. Use o formulário abaixo para criar o primeiro.", 15));
         if (storeError == null) for (BotProfile profile : profiles) {
@@ -307,16 +437,20 @@ public final class MainActivity extends Activity {
         form.addView(text("Edição", 14));
         editionSpinner = new Spinner(this);
         String[] editions = {"JAVA", "BEDROCK"};
-        ArrayAdapter<String> editionAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, Arrays.asList(editions));
-        editionAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item); editionSpinner.setAdapter(editionAdapter);
+        ArrayAdapter<String> editionAdapter = spinnerAdapter(editions);
+        editionAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        editionSpinner.setBackground(shape(SURFACE_RAISED, 11, OUTLINE));
+        editionSpinner.setPadding(dp(8), 0, dp(8), 0); editionSpinner.setAdapter(editionAdapter);
         final String initialEdition = "BEDROCK".equals(draftEdition) ? "BEDROCK" : "JAVA";
         final int initialEditionSelection = "BEDROCK".equals(initialEdition) ? 1 : 0;
         editionSpinner.setSelection(initialEditionSelection);
         form.addView(editionSpinner, new LinearLayout.LayoutParams(-1, -2));
         form.addView(text("Versão do Minecraft (somente configuração)", 14));
         versionSpinner = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, Arrays.asList(VERSIONS));
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item); versionSpinner.setAdapter(adapter);
+        ArrayAdapter<String> adapter = spinnerAdapter(VERSIONS);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        versionSpinner.setBackground(shape(SURFACE_RAISED, 11, OUTLINE));
+        versionSpinner.setPadding(dp(8), 0, dp(8), 0); versionSpinner.setAdapter(adapter);
         final int initialSelection = customVersionSelected ? VERSIONS.length - 1 : indexOfVersion(draftVersion);
         customVersionSelected = initialSelection == VERSIONS.length - 1;
         versionSpinner.setSelection(initialSelection);
@@ -368,7 +502,8 @@ public final class MainActivity extends Activity {
         item.addView(text("Edição: " + (p.edition == null ? "JAVA" : p.edition), 14));
         item.addView(text("Servidor: " + (p.host == null ? "(sem endereço)" : p.host) + ":" + p.port, 15));
         item.addView(text("Versão configurada: " + (p.version == null ? "(sem versão)" : p.version), 14));
-        LinearLayout actions = new LinearLayout(this); Button edit = button("Editar"), delete = button("Excluir");
+        LinearLayout actions = new LinearLayout(this); Button edit = quietButton("Editar"), delete = quietButton("Excluir");
+        delete.setTextColor(DANGER); delete.setBackground(shape(SURFACE_RAISED, 12, Color.rgb(111, 57, 52)));
         boolean canAct = p.id != null && !p.id.isEmpty() && storeError == null;
         edit.setEnabled(canAct); delete.setEnabled(canAct);
         edit.setOnClickListener(v -> requestEdit(p)); delete.setOnClickListener(v -> confirmDelete(p));
@@ -376,8 +511,11 @@ public final class MainActivity extends Activity {
     }
 
     private EditText field(LinearLayout parent, String label, String hint, String value, int inputType) {
-        parent.addView(text(label, 14)); EditText edit = new EditText(this);
+        TextView fieldLabel = text(label, 13); fieldLabel.setTextColor(MUTED); parent.addView(fieldLabel);
+        EditText edit = new EditText(this);
         edit.setSingleLine(true); edit.setTextColor(TEXT); edit.setHintTextColor(MUTED); edit.setHint(hint);
+        edit.setTextSize(15); edit.setPadding(dp(13), dp(9), dp(13), dp(9));
+        edit.setBackground(shape(SURFACE_RAISED, 11, OUTLINE));
         edit.setContentDescription(label + ". " + hint); edit.setInputType(inputType); edit.setText(value == null ? "" : value);
         edit.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
