@@ -1,0 +1,173 @@
+{
+  "format": "mine-bot-integration-archive-parts-v1",
+  "branch": "main",
+  "archive": "source-bundle.zip",
+  "archive_bytes": 56847,
+  "archive_sha256": "8b2201956dde98d6fe2a3429959caa940633e5f24821c137e0ee10730204ac56",
+  "encoding": "Base64; concatenate part-*.b64 in ascending numeric order, then base64-decode; ZIP contains original relative paths",
+  "part_count": 11,
+  "part_raw_bytes": 5400,
+  "source_file_count": 32,
+  "source_files": [
+    {
+      "path": "AMETHYST-ANDROID-INTEGRATION.md",
+      "size_bytes": 7021,
+      "sha256": "e9e88988855c2e189fe17940ba01b5f9b74a76a6a9392c692d13c847baade087"
+    },
+    {
+      "path": "app/src/main/java/com/mikael/minebot/FabricAgentClient.java",
+      "size_bytes": 22740,
+      "sha256": "c2c1d7e2ba1d10eaf207680e98a0c18a2ed90d7381752e554650ee9091925a80"
+    },
+    {
+      "path": "app/src/main/java/com/mikael/minebot/MainActivity.java",
+      "size_bytes": 77579,
+      "sha256": "23c0fa69ae9dceb1bf703bba60babe2ba717f4f64c3b554168f6da3e2f2b1446"
+    },
+    {
+      "path": "app/src/main/java/com/mikael/minebot/ModJarStager.java",
+      "size_bytes": 9938,
+      "sha256": "49de035a8d22622a217b5445344e5997a41c58b18541144afa11e1a2f5b170f5"
+    },
+    {
+      "path": "java-fabric-agent/README.md",
+      "size_bytes": 3814,
+      "sha256": "b24e514c2768721a829fcb35f154860db024a0f06a933e07ba4a3d5cfa19c372"
+    },
+    {
+      "path": "java-fabric-agent/build.gradle",
+      "size_bytes": 966,
+      "sha256": "28f3d49e04bc4f91abc13c2f4c677d0beca1002b625f2ac18b156564d04e22ab"
+    },
+    {
+      "path": "java-fabric-agent/gradle.properties",
+      "size_bytes": 126,
+      "sha256": "c10cc431157cde07e7aa7ed476f6c8abf34fa9eb67fabf0415afda3e89c382c0"
+    },
+    {
+      "path": "java-fabric-agent/settings.gradle",
+      "size_bytes": 350,
+      "sha256": "380bdccc0b29a3de0b163b3eaf88d78c9f35f417371fc1279387c6106e897d4e"
+    },
+    {
+      "path": "java-fabric-agent/src/client/java/dev/mikael/minebot/agent/client/MineBotFabricAgent.java",
+      "size_bytes": 4291,
+      "sha256": "443335d7263bffb155e2194501c06685f7092b8794192e37f484a02e08bfb815"
+    },
+    {
+      "path": "java-fabric-agent/src/main/java/dev/mikael/minebot/agent/core/BridgeServer.java",
+      "size_bytes": 10072,
+      "sha256": "00f22d926d6e6184b0f5cd5b24ef534883afaf40094bee4648852000a7a218f0"
+    },
+    {
+      "path": "java-fabric-agent/src/main/java/dev/mikael/minebot/agent/core/ClientActionQueue.java",
+      "size_bytes": 2619,
+      "sha256": "e718ce52c37927ec3a7718d95b7928eb691285165497268bf45d3fded01239da"
+    },
+    {
+      "path": "java-fabric-agent/src/main/resources/fabric.mod.json",
+      "size_bytes": 489,
+      "sha256": "65f9654a5d56c7477d8f9a624a39bf4a5b804239f4cfae35513900b4836e2715"
+    },
+    {
+      "path": "java-fabric-agent/tests/BridgeContractTest.java",
+      "size_bytes": 5010,
+      "sha256": "29b0ea9e22e414321353d031726cd4812c9dfba07a291ac1b01668f3e9dccdcd"
+    },
+    {
+      "path": "java-fabric-agent/tests/run-stub-tests.sh",
+      "size_bytes": 486,
+      "sha256": "e8b6285cf13b56c32af6514725f3c91d1d54e13da33cdd14224c7aaa75ca3ed9"
+    },
+    {
+      "path": "java-fabric-agent/tests/stubs/net/fabricmc/api/ClientModInitializer.java",
+      "size_bytes": 95,
+      "sha256": "a68a396dcfe480630b03244228186f977a3d32603d47047f6d8acb2244642c7c"
+    },
+    {
+      "path": "java-fabric-agent/tests/stubs/net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientLifecycleEvents.java",
+      "size_bytes": 377,
+      "sha256": "5b221996176149455a1219b0743a2debdc611037f0ee788e7ec114c3d547dfc2"
+    },
+    {
+      "path": "java-fabric-agent/tests/stubs/net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientTickEvents.java",
+      "size_bytes": 351,
+      "sha256": "3f5fdeb94eb7bd686a6f3db009a71ffe9da3a4ea19555716f215c5808532bfdf"
+    },
+    {
+      "path": "java-fabric-agent/tests/stubs/net/minecraft/client/MinecraftClient.java",
+      "size_bytes": 383,
+      "sha256": "2846d9211063f0baabdb264b2d0a8f6afa116b6e15adf47c194e6adb44d2a656"
+    },
+    {
+      "path": "java-fabric-agent/tests/stubs/net/minecraft/client/network/ClientPlayNetworkHandler.java",
+      "size_bytes": 127,
+      "sha256": "818663028c00fb2605c05355aaf7cf7587ba25e6865b9544d5d4539bdf48bba1"
+    },
+    {
+      "path": "java-fabric-agent/tests/stubs/net/minecraft/client/network/ClientPlayerEntity.java",
+      "size_bytes": 349,
+      "sha256": "0df3cd48f14a63c349f093dd55cd37d188d232bf7e7a0de2b505706de55c1297"
+    },
+    {
+      "path": "java-fabric-agent/tests/stubs/net/minecraft/client/world/ClientWorld.java",
+      "size_bytes": 64,
+      "sha256": "8f976ac7973e56270f0b3f3fa95beeedc968aafdbcd6bd7426a8e867511769d3"
+    },
+    {
+      "path": "java-fabric-agent/tests/stubs/net/minecraft/text/Text.java",
+      "size_bytes": 95,
+      "sha256": "1a1449c5538fb64f1b62e9fb8c3593f9ebe8f01c5211df53902b1be763c6ea9a"
+    },
+    {
+      "path": "tests/fabric_agent_client/BridgeServerEndToEndJvmTest.java",
+      "size_bytes": 7285,
+      "sha256": "8e378a76605b85164d6fc900277dbddffcb255d3ba2360645ab10ca54a68287a"
+    },
+    {
+      "path": "tests/fabric_agent_client/FabricAgentClientJvmTest.java",
+      "size_bytes": 14559,
+      "sha256": "48044478e87c03f25cc97460bc13455cdd2f6edfd3667cb5451a8197223b1318"
+    },
+    {
+      "path": "tests/fabric_agent_client/run-tests.sh",
+      "size_bytes": 1208,
+      "sha256": "d1bc66d849e3b31ee8e6bb542d01694b82866a9e156395beb05559feb8f940e0"
+    },
+    {
+      "path": "tests/mod_jar_stager/ModJarStagerJvmTest.java",
+      "size_bytes": 12829,
+      "sha256": "ac26eaee177d7dd713906cb5fef73cc6e5763dd259263f7d9ade0e0f1e703998"
+    },
+    {
+      "path": "tests/mod_jar_stager/run-tests.sh",
+      "size_bytes": 675,
+      "sha256": "9d2ba56a3ede8db57791e71c4f4aa0d9ad01d524505d154591cd7078e0726cf9"
+    },
+    {
+      "path": "tests/mod_jar_stager/stubs/android/content/ContentResolver.java",
+      "size_bytes": 246,
+      "sha256": "d85c91fc3d8e4cf4939d879495e853c8504fec733b148c6ae767e285dc094bcb"
+    },
+    {
+      "path": "tests/mod_jar_stager/stubs/android/content/Context.java",
+      "size_bytes": 188,
+      "sha256": "45fe6be5bf990413d3db629b3c3ae1030591f49f8bde8ba134e6c9b3fdd857fc"
+    },
+    {
+      "path": "tests/mod_jar_stager/stubs/android/net/Uri.java",
+      "size_bytes": 413,
+      "sha256": "ad8ac82245fcaad1d58cff31e91ea777c844dd2684f320f0e32c5e287196ef86"
+    },
+    {
+      "path": "tests/mod_jar_stager/stubs/android/os/CancellationSignal.java",
+      "size_bytes": 305,
+      "sha256": "b76ac0b7eed94a3dc913991aba903fa59a1153ca5ef37b4987b529fa415b643f"
+    },
+    {
+      "path": "tests/mod_jar_stager/stubs/android/os/OperationCanceledException.java",
+      "size_bytes": 216,
+      "sha256": "4ea17b170d80ea022eef89666ff9b0aad953ad1b91e36ceb984a93205c1c5cf9"
+    }
+  ]
+}
