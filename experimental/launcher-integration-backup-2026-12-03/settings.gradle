@@ -1,0 +1,65 @@
+pluginManagement {
+    // The pinned Amethyst library uses AGP 8.9.2. Keep host AGP unchanged by
+    // default and align only when the real runtime is explicitly enabled.
+    def amethystOptIn = providers.gradleProperty('includeAmethystRuntime').orElse('false').get().toBoolean()
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+    resolutionStrategy {
+        eachPlugin {
+            if (amethystOptIn && requested.id.id == 'com.android.application') {
+                useVersion('8.9.2')
+            }
+        }
+    }
+}
+dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+rootProject.name = "Mine-bot"
+include ':app'
+
+// Amethyst is intentionally opt-in: its pinned Android source tree includes
+// substantial AAR/native dependencies and is not vendored in this repository.
+def amethystEnabled = providers.gradleProperty('includeAmethystRuntime').orElse('false').get().toBoolean()
+if (amethystEnabled) {
+    def expectedCommit = 'dde652685a7d91df61bed275a53514cda9e5a86c'
+    def configuredPath = providers.gradleProperty('amethystRuntimeDir').orElse('vendor/amethyst-android').get()
+    def upstreamDir = file(configuredPath).canonicalFile
+    if (!upstreamDir.isDirectory()) {
+        throw new GradleException("Amethyst opt-in requested, but source directory is absent: ${upstreamDir}. Run scripts/prepare-amethyst-upstream.sh after checking disk space.")
+    }
+    if (!new File(upstreamDir, 'settings.gradle').isFile()
+            || !new File(upstreamDir, 'app_pojavlauncher/build.gradle').isFile()
+            || !new File(upstreamDir, 'RUNTIME.md').isFile()) {
+        throw new GradleException("Amethyst source is incomplete at ${upstreamDir}; expected upstream settings, runtime module and RUNTIME.md.")
+    }
+    def runGit = { List<String> args ->
+        def process = args.execute()
+        def stdout = new StringBuffer()
+        def stderr = new StringBuffer()
+        process.consumeProcessOutput(stdout, stderr)
+        if (!process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            throw new GradleException('Timed out verifying the local Amethyst Git checkout.')
+        }
+        if (process.exitValue() != 0) {
+            throw new GradleException("Could not verify Amethyst checkout: ${stderr.toString().trim()}")
+        }
+        stdout.toString().trim()
+    }
+    def actualCommit = runGit(['git', '-C', upstreamDir.absolutePath, 'rev-parse', 'HEAD'])
+    if (actualCommit != expectedCommit) {
+        throw new GradleException("Amethyst checkout must be exactly ${expectedCommit}; found '${actualCommit ?: 'not a Git checkout'}'.")
+    }
+    def changes = runGit(['git', '-C', upstreamDir.absolutePath, 'status', '--porcelain', '--untracked-files=all'])
+    if (changes) {
+        throw new GradleException("Amethyst checkout at ${expectedCommit} has local modifications/untracked files; refusing non-pinned source:\n${changes}")
+    }
+    def submodules = runGit(['git', '-C', upstreamDir.absolutePath, 'submodule', 'status', '--recursive'])
+    if (submodules.readLines().any { !it.startsWith(' ') }) {
+        throw new GradleException('Amethyst submodules are missing or differ from the pinned gitlinks; run the preparation script again in a clean destination.')
+    }
+
+    includeBuild(upstreamDir) {
+        dependencySubstitution {
+            substitute module('org.angelauramc:app_pojavlauncher') using project(':app_pojavlauncher')
+        }
+    }
+}

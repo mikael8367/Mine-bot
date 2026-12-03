@@ -1,0 +1,72 @@
+plugins {
+    id 'com.android.application'
+}
+
+def amethystRuntimeEnabled = providers.gradleProperty('includeAmethystRuntime')
+        .map { it.toBoolean() }.getOrElse(false)
+
+android {
+    namespace 'com.mikael.minebot'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.mikael.minebot'
+        // Pinned upstream Amethyst declares minSdk 26; do not configure an
+        // incompatible host manifest when its runtime is enabled.
+        minSdk (amethystRuntimeEnabled ? 26 : 24)
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_shared'
+                cppFlags '-std=c++20'
+            }
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+}
+
+dependencies {
+    // settings.gradle substitutes this module with the exact verified source
+    // project; the opt-in must never silently fall back to a nonexistent Maven artifact.
+    if (amethystRuntimeEnabled) {
+        implementation 'org.angelauramc:app_pojavlauncher:0.1.0'
+    }
+}
+
+// Fetches the SHA-pinned upstream libnode and stages the locked Node.js engine assets.
+// Native archives and generated APK assets are ignored and never committed.
+def engineDir = rootProject.file('engine')
+def runtimePrepare = tasks.register('prepareNodeMobileRuntime', Exec) {
+    workingDir rootProject.projectDir
+    commandLine 'bash', rootProject.file('scripts/prepare-node-android.sh').absolutePath
+    inputs.files(fileTree(engineDir.toPath().resolve('src').toFile()),
+            engineDir.toPath().resolve('package.json').toFile(),
+            engineDir.toPath().resolve('package-lock.json').toFile(),
+            rootProject.file('scripts/prepare-node-android.sh'),
+            rootProject.file('scripts/package-node-android-assets.py'))
+    outputs.files(file('src/main/jniLibs/arm64-v8a/libnode.so'),
+            file('nodejs-mobile/include/node/node.h'))
+    outputs.dir(file('src/main/assets/nodejs-project'))
+}
+tasks.named('preBuild').configure {
+    dependsOn(runtimePrepare)
+}
+tasks.configureEach { task ->
+    if (task.name.startsWith('configureCMake') || task.name.startsWith('buildCMake')) {
+        task.dependsOn(runtimePrepare)
+    }
+}
