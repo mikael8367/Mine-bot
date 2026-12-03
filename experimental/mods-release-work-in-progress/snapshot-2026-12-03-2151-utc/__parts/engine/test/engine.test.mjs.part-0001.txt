@@ -98,4 +98,20 @@ test('passes only documented Bedrock Microsoft auth and redacts callbacks/errors
   assert.equal(client.options.username, 'cache-key');
   assert.equal(typeof client.options.onMsaCode, 'function');
   client.options.onMsaCode({ user_code: 'ABCD-EFGH', verification_uri: 'https://www.microsoft.com/link' });
-  client.emit('error', new Error('refre
+  client.emit('error', new Error('refreshToken=private-value'));
+  assert.equal(JSON.stringify(output).includes('private-value'), false);
+  assert.equal(JSON.stringify(output).includes('ABCD-EFGH'), true);
+  assert.equal(output.find(item => item.event === 'error').message, 'O bot encontrou um erro de conexão.');
+});
+
+test('blocks credentials, invalid hosts, invalid ports and duplicate active IDs', async () => {
+  const { engine, clients } = harness();
+  await assert.rejects(engine.handle(start('alpha', { auth: { ...offline, password: 'must-not-leak' } })), { code: 'CREDENTIALS_FORBIDDEN' });
+  await assert.rejects(engine.handle(start('alpha', { host: 'bad host' })), { code: 'INVALID_ARGUMENT' });
+  await assert.rejects(engine.handle(start('alpha', { port: 65536 })), { code: 'INVALID_ARGUMENT' });
+  await engine.handle(start());
+  await assert.rejects(engine.handle(start()), { code: 'DUPLICATE_BOT' });
+  assert.equal(clients.length, 1);
+});
+
+test('Microsoft auth passes only account identifier and provides safe device-code e
