@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node src/main.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "doctor": "node scripts/doctor.mjs"
   },
   "dependencies": {
     "mineflayer": "4.39.0"
