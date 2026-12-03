@@ -1,11 +1,7 @@
-# Mine-bot experimental backup — 2026-12-03 19:24 Recife
+# Mine-bot experimental backup — INCOMPLETO
 
-This is an additive, complete source-tree snapshot captured on branch `main`. It is stored as a ZIP encoded in ordered Base64 segments (`part-001.b64`, etc.). No existing files or branches are changed.
+ATENÇÃO: o envio foi interrompido. Esta pasta NÃO contém um backup completo nem reconstruível. Falta o manifesto e faltam partes do ZIP. Não use esta pasta para restaurar o projeto.
 
-## Reconstruct
-1. Concatenate every `part-NNN.b64` in ascending numeric order (no separators).
-2. Base64-decode the result to `snapshot.zip`.
-3. Verify archive SHA-256 against `manifest.json` (`archive_sha256`).
-4. Extract the ZIP. Verify each extracted regular file against its `sha256` in the manifest.
+O backup experimental anterior em experimental/java-android-integration-2026-12-03-1912-recife também não inclui todas as correções mais recentes. O arquivo ZIP atualizado foi entregue ao usuário na conversa.
 
-The ZIP includes the full current project source tree, including the latest Java/Android integration, test files, and resource XML present at capture time. Generated caches/build output and credentials are excluded.
+Este projeto ainda não possui um cliente Java integrado ou conexão real demonstrada; os testes usaram stubs e simulações.
