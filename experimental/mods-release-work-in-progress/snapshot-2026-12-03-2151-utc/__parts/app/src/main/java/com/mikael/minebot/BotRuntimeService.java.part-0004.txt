@@ -1,0 +1,135 @@
+meMillis());
+            if (profileId != null) {
+                json.put("profileId", profileId);
+                json.put("botId", profileId);
+            }
+            if (runId != null) json.put("runId", runId);
+            if (state != null && !state.isEmpty()) json.put("state", truncate(state));
+            if (message != null && !message.isEmpty()) json.put("message", truncate(message));
+        } catch (JSONException impossible) {
+            return;
+        }
+        Intent broadcast = new Intent(ACTION_RUNTIME_EVENT)
+                .setPackage(getPackageName())
+                .putExtra(EXTRA_EVENT, event)
+                .putExtra(EXTRA_EVENT_JSON, json.toString());
+        if (profileId != null) broadcast.putExtra(EXTRA_PROFILE_ID, profileId);
+        if (state != null) broadcast.putExtra(EXTRA_STATE, truncate(state));
+        sendBroadcast(broadcast);
+    }
+
+    private static String truncate(String value) {
+        return value.length() <= MAX_EVENT_TEXT ? value : value.substring(0, MAX_EVENT_TEXT);
+    }
+
+    private static String safeMessage(Exception failure) {
+        String message = failure.getMessage();
+        return message == null || message.trim().isEmpty()
+                ? failure.getClass().getSimpleName() : truncate(message);
+    }
+
+    private void promoteToForeground() {
+        Notification notification = buildNotification();
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
+    private Notification buildNotification() {
+        Intent stopIntent = new Intent(this, BotRuntimeService.class).setAction(ACTION_STOP_ALL);
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent stopPendingIntent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? PendingIntent.getForegroundService(this, 0, stopIntent, pendingFlags)
+                : PendingIntent.getService(this, 0, stopIntent, pendingFlags);
+        String content;
+        int uncertainStarts = 0;
+        for (BotRun run : runs.values()) if (run.startOutcomeUnknown) uncertainStarts++;
+        if (uncertainStarts > 0) {
+            content = "Confirmando resultado de " + uncertainStarts
+                    + (uncertainStarts == 1 ? " início" : " inícios");
+        } else if (!runs.isEmpty()) {
+            content = "Gerenciando " + runs.size() + (runs.size() == 1 ? " sessão" : " sessões");
+        } else if (hostRequested) {
+            content = "Host ativo; nenhum bot reportado pelo runtime";
+        } else if (runtimeRequiresForegroundOwnership()) {
+            content = "Runtime Node ativo; aguardando bots";
+        } else {
+            content = "Preparando serviço de bots";
+        }
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+        return builder.setSmallIcon(R.drawable.ic_mine_bot)
+                .setContentTitle("Mine-bot · serviço em primeiro plano")
+                .setContentText(content)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel,
+                        "Parar bots", stopPendingIntent)
+                .build();
+    }
+
+    private void updateNotification() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) manager.notify(NOTIFICATION_ID, buildNotification());
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
+                    "Serviço de bots", NotificationManager.IMPORTANCE_LOW);
+            channel.setDescription("Estado do serviço foreground que mantém sessões de bots.");
+            manager.createNotificationChannel(channel);
+        }
+    }
+
+    private boolean runtimeRequiresForegroundOwnership() {
+        if (bridge == null) return false;
+        try {
+            return bridge.requiresForegroundOwnership();
+        } catch (RuntimeException unknownOwnership) {
+            // Fail closed: do not abandon a potentially process-wide runtime.
+            return true;
+        }
+    }
+
+    private void stopIfIdle() {
+        if (!runs.isEmpty()) return;
+        if (runtimeRequiresForegroundOwnership()) {
+            // Stop-all ends bot sessions, not the non-restartable process-wide Node runtime.
+            // Retain the foreground service as its owner and allow a later start command.
+            shuttingDown = false;
+            updateNotification();
+            return;
+        }
+        if (hostRequested) return;
+        if (latestStartId > 0) stopSelfResult(latestStartId);
+        else stopSelf();
+    }
+
+    private void stopForegroundCompat() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE);
+        else stopForeground(true);
+    }
+
+    @Override public void onDestroy() {
+        // Best-effort cleanup if Android destroys the process/service outside the normal stop flow.
+        for (BotRun run : runs.values()) {
+            if (run.handle != null) {
+                try { run.handle.stop(); } catch (Exception ignored) { /* no fabricated stop event */ }
+            }
+        }
+        runs.clear();
+        if (engineCalls != null) engineCalls.shutdown();
+        stopForegroundCompat();
+        super.onDestroy();
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+}
