@@ -1,0 +1,47 @@
+ && line[line.length - 1] == '\r') {
+                    byte[] trimmed = new byte[line.length - 1];
+                    System.arraycopy(line, 0, trimmed, 0, trimmed.length);
+                    return trimmed;
+                }
+                return line;
+            }
+            if (bytes.size() >= maxBytes) throw new IOException("line too long");
+            bytes.write(value);
+        }
+    }
+
+    private static boolean isSymbolicLink(File file) throws IOException {
+        try {
+            return (Os.lstat(file.getAbsolutePath()).st_mode & OsConstants.S_IFMT) == OsConstants.S_IFLNK;
+        } catch (ErrnoException failure) {
+            if (failure.errno == OsConstants.ENOENT) return false;
+            throw new IOException("cannot inspect runtime path", failure);
+        }
+    }
+
+    private static void deleteTree(File file) throws IOException {
+        if (file == null) return;
+        if (isSymbolicLink(file)) {
+            if (!file.delete()) throw new IOException("cannot remove runtime symlink");
+            return;
+        }
+        if (!file.exists()) return;
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) deleteTree(child);
+        if (!file.delete() && file.exists()) throw new IOException("cannot remove runtime path");
+    }
+
+    private void reportError(String code) {
+        if (errorDelivered.compareAndSet(false, true)) mainHandler.post(() -> listener.onError(code));
+    }
+
+    private static void closeQuietly(Socket socket) {
+        if (socket != null) try { socket.close(); } catch (IOException ignored) { }
+    }
+
+    private static void closeQuietly(ServerSocket socket) {
+        if (socket != null) try { socket.close(); } catch (IOException ignored) { }
+    }
+
+    private native int nativeStart(String[] arguments, String workingDirectory);
+}

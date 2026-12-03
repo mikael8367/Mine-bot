@@ -1,0 +1,125 @@
+   }
+            candidate.setSoTimeout(5_000);
+            try {
+                byte[] hello = readBoundedBytes(new BufferedInputStream(candidate.getInputStream()), 1024);
+                if (hello != null && MessageDigest.isEqual(expected, hello)) {
+                    candidate.setSoTimeout(0);
+                    return candidate;
+                }
+            } catch (IOException ignored) {
+                // Reject unauthenticated local peers without exposing the one-run token.
+            }
+            closeQuietly(candidate);
+        }
+        return null;
+    }
+
+    private File prepareProject() throws IOException {
+        File files = appContext.getFilesDir();
+        File installed = new File(files, ASSET_ROOT);
+        File marker = new File(installed, "runtime-version.txt");
+        if (isSymbolicLink(installed)) throw new IOException("runtime path is a symlink");
+        if (marker.isFile() && !isSymbolicLink(marker)
+                && EXPECTED_RUNTIME_VERSION.equals(readSmallText(marker))
+                && hasRequiredProjectFiles(installed)) return installed;
+        if (installed.exists() && !isManagedProject(installed)) {
+            throw new IOException("refusing to replace unrecognized runtime directory");
+        }
+
+        AssetManager assets = appContext.getAssets();
+        String[] entries = assets.list(ASSET_ROOT);
+        if (entries == null || entries.length == 0) throw new IOException("assets missing");
+        File staging = new File(files, ".nodejs-project-stage");
+        deleteTree(staging);
+        if (!staging.mkdirs() && !staging.isDirectory()) throw new IOException("stage unavailable");
+        try {
+            copyAssetTree(assets, ASSET_ROOT, staging);
+            File stagedMarker = new File(staging, "runtime-version.txt");
+            if (!stagedMarker.isFile() || !EXPECTED_RUNTIME_VERSION.equals(readSmallText(stagedMarker))
+                    || !hasRequiredProjectFiles(staging)) {
+                throw new IOException("runtime assets incomplete or version mismatch");
+            }
+        } catch (IOException | RuntimeException failure) {
+            deleteTree(staging);
+            throw failure;
+        }
+
+        File backup = new File(files, ".nodejs-project-previous");
+        deleteTree(backup);
+        if (installed.exists() && !installed.renameTo(backup)) {
+            deleteTree(staging);
+            throw new IOException("cannot stage runtime update");
+        }
+        if (!staging.renameTo(installed)) {
+            if (backup.exists() && !backup.renameTo(installed)) {
+                throw new IOException("cannot install runtime assets or restore previous runtime");
+            }
+            deleteTree(staging);
+            throw new IOException("cannot install runtime assets");
+        }
+        deleteTree(backup);
+        return installed;
+    }
+
+    private static boolean hasRequiredProjectFiles(File project) {
+        return new File(project, "src/android-main.mjs").isFile()
+                && new File(project, "node_modules/mineflayer/package.json").isFile();
+    }
+
+    private static boolean isManagedProject(File project) throws IOException {
+        File marker = new File(project, "runtime-version.txt");
+        if (!project.isDirectory() || isSymbolicLink(marker) || !marker.isFile() || marker.length() > 128) {
+            return false;
+        }
+        return readSmallText(marker).matches("nodejs-mobile-[A-Za-z0-9._-]{1,64}")
+                && hasRequiredProjectFiles(project);
+    }
+
+    private static void copyAssetTree(AssetManager assets, String assetPath, File target) throws IOException {
+        String[] children = assets.list(assetPath);
+        if (children != null && children.length > 0) {
+            if (!target.exists() && !target.mkdirs()) throw new IOException("cannot create asset directory");
+            for (String child : children) {
+                if (child.equals(".") || child.equals("..") || child.contains("/")) throw new IOException("invalid asset path");
+                copyAssetTree(assets, assetPath + "/" + child, new File(target, child));
+            }
+            return;
+        }
+        File parent = target.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException("cannot create asset parent");
+        try (InputStream input = assets.open(assetPath); FileOutputStream output = new FileOutputStream(target)) {
+            byte[] buffer = new byte[32 * 1024];
+            int read;
+            while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+        }
+    }
+
+    private static String readSmallText(File file) throws IOException {
+        if (file.length() > 128) throw new IOException("version marker too large");
+        try (FileInputStream input = new FileInputStream(file)) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buffer = new byte[128];
+            int count;
+            while ((count = input.read(buffer)) != -1) bytes.write(buffer, 0, count);
+            return bytes.toString("UTF-8").trim();
+        }
+    }
+
+    private static String readBoundedLine(InputStream input, int maxBytes) throws IOException {
+        byte[] line = readBoundedBytes(input, maxBytes);
+        if (line == null) return null;
+        return new String(line, StandardCharsets.UTF_8);
+    }
+
+    /** Reads through LF, rejecting oversized lines before allocating unbounded memory. */
+    private static byte[] readBoundedBytes(InputStream input, int maxBytes) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(Math.min(maxBytes, 1024));
+        while (true) {
+            int value = input.read();
+            if (value == -1) {
+                if (bytes.size() == 0) return null;
+                throw new IOException("truncated JSONL frame");
+            }
+            if (value == '\n') {
+                byte[] line = bytes.toByteArray();
+                if (line.length > 0
