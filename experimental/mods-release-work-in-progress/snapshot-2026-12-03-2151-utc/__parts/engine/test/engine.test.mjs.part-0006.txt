@@ -1,0 +1,5 @@
+fter explicit stop cannot trigger reconnection');
+    assert.equal(timers.timers.length, 1, 'there is only the consumed stop timeout, no retry');
+    assert.equal((await engine.handle({ command: 'status', botId: `cancel-${terminalEvent}` })).state, 'stopped');
+  }
+});
