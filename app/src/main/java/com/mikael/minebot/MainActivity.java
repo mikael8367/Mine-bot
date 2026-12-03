@@ -16,6 +16,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ImageView;
@@ -33,6 +34,8 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 
 public final class MainActivity extends Activity {
@@ -52,6 +55,19 @@ public final class MainActivity extends Activity {
     private static final String TAB_LOGS = "logs";
     private static final String LOG_PREFERENCES = "minebot_local_events";
     private static final String LOGS_KEY = "events_json";
+    /** Candidate explicit-service command/event contract. The current service supports host-only actions. */
+    public static final String ACTION_START_BOT = "com.mikael.minebot.action.START_BOT";
+    public static final String ACTION_STOP_BOT = "com.mikael.minebot.action.STOP_BOT";
+    public static final String ACTION_RUNTIME_EVENT = "com.mikael.minebot.action.RUNTIME_EVENT";
+    public static final String EXTRA_PROFILE_ID = "profileId";
+    public static final String EXTRA_NAME = "name";
+    public static final String EXTRA_HOST = "host";
+    public static final String EXTRA_PORT = "port";
+    public static final String EXTRA_VERSION = "version";
+    public static final String EXTRA_EDITION = "edition";
+    public static final String EXTRA_AUTO_RECONNECT = "reconnect";
+    public static final String EXTRA_EVENT = "event";
+    public static final String EXTRA_STATE = "state";
     private static final int MAX_LOG_EVENTS = 100;
     private static final String CUSTOM = "Personalizada…";
     private static final String[] VERSIONS = {"1.8.9", "1.12.2", "1.16.5", "1.18.2", "1.19.4", "1.20.1", "1.20.4", "1.21.1", CUSTOM};
@@ -65,12 +81,15 @@ public final class MainActivity extends Activity {
     private final List<LogEvent> logEvents = new ArrayList<>();
     private boolean logStorageAvailable;
     private String logStorageError;
+    private final Map<String, String> runtimeStates = new HashMap<>();
     // Persist form data separately from views; changing tabs does not discard a draft.
     private String draftId, draftName = "", draftHost = "", draftPort = "25565", draftVersion = "1.21.1", draftCustomVersion = "", draftBedrockVersion = "1.21.1", draftEdition = "JAVA";
     private boolean draftDirty;
+    private boolean draftAutoReconnect;
     private boolean customVersionSelected;
     private EditText nameField, hostField, portField, customVersionField, bedrockVersionField;
     private Spinner versionSpinner, editionSpinner;
+    private CheckBox reconnectCheckBox;
 
     private static final class LogEvent {
         final long timestamp;
@@ -107,6 +126,7 @@ public final class MainActivity extends Activity {
             draftEdition = state.getString("draftEdition", "JAVA");
             if (!"BEDROCK".equals(draftEdition)) draftEdition = "JAVA";
             draftDirty = state.getBoolean("draftDirty", false);
+            draftAutoReconnect = state.getBoolean("draftAutoReconnect", false);
             customVersionSelected = state.getBoolean("customVersionSelected", false);
         }
         showScreen();
@@ -124,6 +144,7 @@ public final class MainActivity extends Activity {
         state.putString("draftBedrockVersion", draftBedrockVersion);
         state.putString("draftEdition", draftEdition);
         state.putBoolean("draftDirty", draftDirty);
+        state.putBoolean("draftAutoReconnect", draftAutoReconnect);
         state.putBoolean("customVersionSelected", customVersionSelected);
         super.onSaveInstanceState(state);
     }
@@ -200,7 +221,7 @@ public final class MainActivity extends Activity {
 
     private void showScreen() {
         nameField = null; hostField = null; portField = null; customVersionField = null; bedrockVersionField = null;
-        versionSpinner = null; editionSpinner = null;
+        versionSpinner = null; editionSpinner = null; reconnectCheckBox = null;
         loadProfiles();
         LinearLayout root = vertical(); root.setBackgroundColor(BG);
 
@@ -271,6 +292,22 @@ public final class MainActivity extends Activity {
         Button retry = button("Tentar novamente"); retry.setOnClickListener(v -> showScreen()); box.addView(retry); addBlock(box);
     }
 
+    private String runtimeSummary() {
+        boolean observed = false;
+        String lastState = null;
+        for (BotProfile profile : profiles) {
+            if (profile == null || profile.id == null) continue;
+            String state = runtimeStates.get(profile.id);
+            if (state == null) continue;
+            observed = true;
+            lastState = state;
+            if ("connecting".equals(state) || "connected".equals(state) || "spawned".equals(state))
+                return "Runtime " + state;
+        }
+        if (!observed) return "Sem status real";
+        return "Runtime " + (lastState == null ? "indisponível" : lastState);
+    }
+
     private void showHome() {
         TextView greeting = text("Painel", 26); greeting.setTypeface(null, android.graphics.Typeface.BOLD);
         content.addView(greeting);
@@ -280,9 +317,9 @@ public final class MainActivity extends Activity {
         LinearLayout statusLine = new LinearLayout(this); statusLine.setGravity(Gravity.CENTER_VERTICAL);
         TextView marker = text("●", 18); marker.setTextColor(ACCENT); marker.setPadding(0, 0, dp(10), 0);
         statusLine.addView(marker);
-        TextView stopped = text("Parado", 20); stopped.setTypeface(null, android.graphics.Typeface.BOLD); statusLine.addView(stopped);
+        TextView stopped = text(runtimeSummary(), 20); stopped.setTypeface(null, android.graphics.Typeface.BOLD); statusLine.addView(stopped);
         status.addView(statusLine);
-        TextView explanation = text("Nenhum bot conectado. A conexão ainda não está disponível nesta versão.", 13);
+        TextView explanation = text("O motor ainda não está integrado ao app Android.", 13);
         explanation.setTextColor(MUTED); status.addView(explanation);
         View divider = new View(this); divider.setBackgroundColor(OUTLINE);
         LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(-1, dp(1)); dividerParams.topMargin = dp(8); dividerParams.bottomMargin = dp(8);
@@ -317,8 +354,8 @@ public final class MainActivity extends Activity {
         TextView intro = text("Estado atual do aplicativo", 14); intro.setTextColor(MUTED); content.addView(intro);
         LinearLayout connection = card();
         connection.addView(text("Conexão", 18));
-        TextView state = text("Não conectada", 15); state.setTextColor(ACCENT); connection.addView(state);
-        TextView note = text("O aplicativo Android ainda não inicia nem conecta bots. Não há serviço de rede ativo nem status de servidor para exibir.", 13);
+        TextView state = text(runtimeSummary(), 15); state.setTextColor(ACCENT); connection.addView(state);
+        TextView note = text("O motor e a execução em segundo plano ainda não foram integrados ao app.", 13);
         note.setTextColor(MUTED); connection.addView(note); addBlock(connection);
         LinearLayout local = card();
         local.addView(text("Perfis neste aparelho", 18));
@@ -337,7 +374,7 @@ public final class MainActivity extends Activity {
 
     private void showLogs() {
         TextView heading = text("Logs", 26); heading.setTypeface(null, android.graphics.Typeface.BOLD); content.addView(heading);
-        TextView subtitle = text("Eventos locais do aplicativo; não são eventos de conexão.", 14); subtitle.setTextColor(MUTED); content.addView(subtitle);
+        TextView subtitle = text("Ações locais; a conexão do bot ainda não está disponível.", 14); subtitle.setTextColor(MUTED); content.addView(subtitle);
         if (logStorageError != null) {
             LinearLayout warning = card();
             warning.addView(text(logStorageError, 14));
@@ -416,6 +453,16 @@ public final class MainActivity extends Activity {
         if ("PROFILE_READ_FAILED".equals(code)) return "Falha ao ler os perfis locais";
         if ("PROFILE_SAVE_FAILED".equals(code)) return "Falha ao salvar um perfil";
         if ("PROFILE_DELETE_FAILED".equals(code)) return "Falha ao excluir um perfil";
+        if ("RUNTIME_STARTING".equals(code)) return "Runtime iniciou tentativa de conexão";
+        if ("RUNTIME_CONNECTED".equals(code)) return "Runtime confirmou conexão";
+        if ("RUNTIME_SPAWNED".equals(code)) return "Bot entrou no mundo (spawn)";
+        if ("RUNTIME_DISCONNECTED".equals(code)) return "Runtime confirmou desconexão";
+        if ("RUNTIME_KICKED".equals(code)) return "Servidor expulsou o bot";
+        if ("RUNTIME_RECONNECTING".equals(code)) return "Runtime iniciou reconexão";
+        if ("RUNTIME_ERROR".equals(code)) return "Runtime reportou erro";
+        if ("RUNTIME_STOPPING".equals(code)) return "Runtime está parando o bot";
+        if ("RUNTIME_STOPPED".equals(code)) return "Runtime confirmou bot parado";
+        if ("RUNTIME_AUTHENTICATION_REQUIRED".equals(code)) return "Runtime solicitou autenticação";
         return "Evento local registrado";
     }
 
@@ -483,7 +530,13 @@ public final class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
-        form.addView(text("Java: nome de 1–16 letras ASCII, números ou _. Bedrock: 1–32 caracteres, sem controles nem espaços nas extremidades. Não informe senhas.", 13));
+        reconnectCheckBox = new CheckBox(this);
+        reconnectCheckBox.setText("Reconexão automática (opcional)");
+        reconnectCheckBox.setTextColor(TEXT);
+        reconnectCheckBox.setChecked(draftAutoReconnect);
+        reconnectCheckBox.setOnCheckedChangeListener((buttonView, checked) -> { draftAutoReconnect = checked; draftDirty = true; });
+        form.addView(reconnectCheckBox, new LinearLayout.LayoutParams(-1, -2));
+        form.addView(text("Preferência do perfil; só terá efeito quando o runtime real consumir o comando. Java nome 1–16 ASCII; Bedrock 1–32 caracteres. Não informe senhas.", 13));
         Button save = button(draftId == null ? "Salvar novo perfil" : "Salvar alterações"); save.setOnClickListener(v -> saveProfile()); form.addView(save);
         if (draftId != null) {
             Button cancel = button("Cancelar edição"); cancel.setOnClickListener(v -> confirmDiscard("Descartar o rascunho de edição?", this::resetDraftAndRefresh)); form.addView(cancel);
@@ -502,6 +555,15 @@ public final class MainActivity extends Activity {
         item.addView(text("Edição: " + (p.edition == null ? "JAVA" : p.edition), 14));
         item.addView(text("Servidor: " + (p.host == null ? "(sem endereço)" : p.host) + ":" + p.port, 15));
         item.addView(text("Versão configurada: " + (p.version == null ? "(sem versão)" : p.version), 14));
+        item.addView(text("Reconexão automática: " + (p.autoReconnect ? "ativada no perfil" : "desativada"), 13));
+        String observedState = runtimeStates.get(p.id);
+        item.addView(text(observedState == null ? "Runtime: nenhum estado real recebido" : "Runtime: " + observedState, 13));
+        TextView runtimeNote = text("Iniciar/parar indisponível: o motor ainda não está integrado.", 12); runtimeNote.setTextColor(MUTED); item.addView(runtimeNote);
+        LinearLayout runtimeActions = new LinearLayout(this);
+        Button startBot = quietButton("Iniciar bot"); Button stopBot = quietButton("Parar bot");
+        startBot.setEnabled(false); stopBot.setEnabled(false);
+        runtimeActions.addView(startBot, new LinearLayout.LayoutParams(0, -2, 1));
+        runtimeActions.addView(stopBot, new LinearLayout.LayoutParams(0, -2, 1)); item.addView(runtimeActions);
         LinearLayout actions = new LinearLayout(this); Button edit = quietButton("Editar"), delete = quietButton("Excluir");
         delete.setTextColor(DANGER); delete.setBackground(shape(SURFACE_RAISED, 12, Color.rgb(111, 57, 52)));
         boolean canAct = p.id != null && !p.id.isEmpty() && storeError == null;
@@ -539,6 +601,7 @@ public final class MainActivity extends Activity {
         if (portField != null) draftPort = portField.getText().toString();
         if (customVersionField != null) draftCustomVersion = customVersionField.getText().toString();
         if (bedrockVersionField != null) draftBedrockVersion = bedrockVersionField.getText().toString();
+        if (reconnectCheckBox != null) draftAutoReconnect = reconnectCheckBox.isChecked();
         if (editionSpinner != null) {
             int editionPosition = editionSpinner.getSelectedItemPosition();
             draftEdition = editionPosition == 1 ? "BEDROCK" : "JAVA";
@@ -572,7 +635,7 @@ public final class MainActivity extends Activity {
         }
         String id = draftId == null ? UUID.randomUUID().toString() : draftId;
         final BotProfile profile;
-        try { profile = new BotProfile(id, draftName, draftHost, port, version, bedrock ? "BEDROCK" : "JAVA"); }
+        try { profile = new BotProfile(id, draftName, draftHost, port, version, bedrock ? "BEDROCK" : "JAVA", draftAutoReconnect); }
         catch (IllegalArgumentException e) { toast("Os dados do perfil são inválidos; o rascunho foi mantido."); return; }
         try {
             if (!profileStore.save(profile)) { recordLogEvent("PROFILE_SAVE_FAILED"); toast("Não foi possível salvar o perfil."); return; }
@@ -626,6 +689,7 @@ public final class MainActivity extends Activity {
         draftHost = profile.host == null ? "" : profile.host;
         draftPort = String.valueOf(profile.port);
         draftEdition = "BEDROCK".equals(profile.edition) ? "BEDROCK" : "JAVA";
+        draftAutoReconnect = profile.autoReconnect;
         if ("BEDROCK".equals(draftEdition)) {
             draftVersion = "1.21.1";
             draftCustomVersion = "";
@@ -677,6 +741,7 @@ public final class MainActivity extends Activity {
     private void resetDraft() {
         draftId = null; draftName = ""; draftHost = ""; draftPort = "25565";
         draftVersion = "1.21.1"; draftCustomVersion = ""; draftBedrockVersion = "1.21.1"; draftEdition = "JAVA";
+        draftAutoReconnect = false;
         draftDirty = false; customVersionSelected = false;
     }
 

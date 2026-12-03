@@ -154,9 +154,13 @@ public final class ProfileStore {
                 String version = requireJsonString(object, "version");
                 boolean hasEdition = object.has("edition");
                 String edition = hasEdition ? requireJsonString(object, "edition") : "JAVA";
+                boolean hasReconnect = object.has("autoReconnect");
+                Object reconnectValue = hasReconnect ? object.get("autoReconnect") : Boolean.FALSE;
+                if (!(reconnectValue instanceof Boolean)) throw new JSONException("Expected boolean field: autoReconnect");
                 BotProfile profile;
                 try {
-                    profile = new BotProfile(id, name, host, port, version, edition);
+                    profile = new BotProfile(id, name, host, port, version, edition,
+                            (Boolean) reconnectValue);
                 } catch (IllegalArgumentException e) {
                     throw storageError("Stored profile fields are invalid; existing data was left untouched.", e);
                 }
@@ -167,7 +171,8 @@ public final class ProfileStore {
             }
             boolean migrated = false;
             for (int i = 0; i < array.length(); i++) {
-                if (!array.getJSONObject(i).has("edition")) {
+                JSONObject item = array.getJSONObject(i);
+                if (!item.has("edition") || !item.has("autoReconnect")) {
                     migrated = true;
                     break;
                 }
@@ -213,6 +218,7 @@ public final class ProfileStore {
                 object.put("port", profile.port);
                 object.put("version", profile.version);
                 object.put("edition", profile.edition);
+                object.put("autoReconnect", profile.autoReconnect);
                 array.put(object);
             }
             json = array.toString();

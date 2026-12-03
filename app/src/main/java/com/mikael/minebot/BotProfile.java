@@ -15,6 +15,8 @@ public final class BotProfile {
     public final int port;
     public final String version;
     public final String edition;
+    /** Whether the runtime should retry after a confirmed disconnect; defaults off. */
+    public final boolean autoReconnect;
 
     /** Backward-compatible constructor; profiles without an edition are Java profiles. */
     public BotProfile(String id, String name, String host, int port, String version) {
@@ -22,6 +24,11 @@ public final class BotProfile {
     }
 
     public BotProfile(String id, String name, String host, int port, String version, String edition) {
+        this(id, name, host, port, version, edition, false);
+    }
+
+    public BotProfile(String id, String name, String host, int port, String version, String edition,
+                      boolean autoReconnect) {
         requireUuid(id);
         requireEdition(edition);
         requireName(name, edition);
@@ -34,6 +41,7 @@ public final class BotProfile {
         this.port = port;
         this.version = version;
         this.edition = edition;
+        this.autoReconnect = autoReconnect;
     }
 
     static void requireUuid(String value) {
