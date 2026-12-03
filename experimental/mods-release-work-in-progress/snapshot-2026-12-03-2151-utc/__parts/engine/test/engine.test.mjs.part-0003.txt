@@ -1,0 +1,124 @@
+{
+  const clients = [];
+  const engine = createEngine({
+    stopTimeoutMs: 1000,
+    createBot: () => {
+      const client = new EventEmitter();
+      client.quitCalls = 0;
+      client.quit = () => { client.quitCalls += 1; };
+      clients.push(client);
+      return client;
+    }
+  });
+  await engine.handle(start());
+  const userStop = engine.handle({ command: 'stop', botId: 'alpha' });
+  const shutdown = engine.shutdown();
+  assert.equal(engine.shutdown(), shutdown);
+  assert.equal(clients[0].quitCalls, 1);
+  clients[0].emit('end');
+  await Promise.all([userStop, shutdown]);
+  assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'stopped');
+  assert.equal(clients[0].listenerCount('end'), 1);
+});
+
+test('rejects invalid stop timeout configuration', () => {
+  assert.throws(() => createEngine({ createBot: () => ({}), stopTimeoutMs: Number.NaN }), TypeError);
+  assert.throws(() => createEngine({ createBot: () => ({}), stopTimeoutMs: -1 }), TypeError);
+});
+
+test('disconnect/error status is observable without exposing dependency messages', async () => {
+  const { engine, clients, output } = harness();
+  await engine.handle(start());
+  clients[0].emit('error', new Error('refreshToken=private'));
+  const current = await engine.handle({ command: 'status', botId: 'alpha' });
+  assert.equal(current.state, 'error');
+  assert.equal(current.lastError, 'BOT_ERROR');
+  clients[0].emit('spawn');
+  assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'error');
+  assert.equal(JSON.stringify(output).includes('private'), false);
+});
+
+function manualTimers() {
+  const timers = [];
+  return {
+    timers,
+    scheduleTimeout(callback, delay) {
+      const timer = { callback, delay, cancelled: false, ran: false, unref() {} };
+      timers.push(timer);
+      return timer;
+    },
+    cancelTimeout(timer) { timer.cancelled = true; },
+    runNext() {
+      const timer = timers.find(item => !item.cancelled && !item.ran);
+      assert.ok(timer, 'expected a pending timer');
+      timer.ran = true;
+      timer.callback();
+      return timer;
+    }
+  };
+}
+
+test('reconnection is off by default and the start option must be boolean', async () => {
+  const { engine, clients, output } = harness();
+  await assert.rejects(engine.handle(start('bad-option', { reconnect: 'yes' })), { code: 'INVALID_ARGUMENT' });
+  await engine.handle(start());
+  clients[0].emit('end');
+  assert.equal(clients.length, 1);
+  assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'disconnected');
+  assert.equal('reconnect' in output[0], false);
+});
+
+test('reconnect retries indefinitely with capped backoff and ignores stale client events', async () => {
+  const timers = manualTimers();
+  const clients = [];
+  const output = [];
+  const engine = createEngine({
+    reconnectInitialDelayMs: 100,
+    reconnectMaxDelayMs: 250,
+    scheduleTimeout: timers.scheduleTimeout,
+    cancelTimeout: timers.cancelTimeout,
+    emit: value => output.push(value),
+    createBot: () => { const client = new EventEmitter(); clients.push(client); return client; }
+  });
+  const result = await engine.handle(start('retry', { reconnect: true }));
+  assert.match(result.message, /reconexão automática habilitada/);
+  assert.equal(output[0].reconnect, true);
+
+  clients[0].emit('error', new Error('accessToken=do-not-log'));
+  clients[0].emit('end');
+  clients[0].emit('end');
+  assert.equal(timers.timers.length, 1, 'error and end schedule only one retry');
+  await assert.rejects(engine.handle(start('retry', { reconnect: true })), { code: 'DUPLICATE_BOT' });
+  assert.equal(JSON.stringify(output).includes('do-not-log'), false);
+
+  const delays = [];
+  for (let retry = 0; retry < 5; retry += 1) {
+    const timer = timers.runNext();
+    delays.push(timer.delay);
+    assert.equal(clients.length, retry + 2);
+    if (retry === 0) {
+      clients[0].emit('spawn');
+      assert.equal((await engine.handle({ command: 'status', botId: 'retry' })).state, 'connecting');
+      clients[1].emit('spawn');
+      const recovered = await engine.handle({ command: 'status', botId: 'retry' });
+      assert.equal(recovered.state, 'spawned');
+      assert.equal(recovered.lastError, undefined);
+    }
+    clients[retry + 1].emit('end');
+  }
+  assert.deepEqual(delays, [100, 100, 200, 250, 250]);
+  assert.equal(output.filter(item => item.event === 'spawned').length, 1);
+  assert.equal(JSON.stringify(output).includes('do-not-log'), false);
+});
+
+test('explicit stop and shutdown cancel pending reconnects, including timer races', async () => {
+  const timers = manualTimers();
+  const clients = [];
+  const engine = createEngine({
+    scheduleTimeout: timers.scheduleTimeout,
+    cancelTimeout: timers.cancelTimeout,
+    createBot: () => { const client = new EventEmitter(); client.quit = () => client.emit('end'); clients.push(client); return client; }
+  });
+  await engine.handle(start('user-stop', { reconnect: true }));
+  clients[0].emit('end');
+  const userR
