@@ -6,7 +6,9 @@ Motor Node.js com seleção explícita entre bots **Java** (Mineflayer) e **Bedr
 
 - Java: Node.js 22 ou superior; dependência fixada em `mineflayer@4.39.0` (ver `package-lock.json`).
 - Bedrock: Bedboo exige Node.js 24 ou superior e deve ser usado dentro do workspace pnpm original; não está publicado no npm e suas dependências incluem patches do monorepo.
-- Dentro deste diretório: `npm ci`, depois `npm start` para o motor Java. O carregamento Bedrock só ocorre se a integração fornecer o módulo externo; este engine não instala Bedboo.
+- Dentro deste diretório: `npm ci`, `npm run doctor` para verificar Node/Mineflayer e `npm start` para iniciar o motor Java. O diagnóstico só importa a biblioteca; não abre conexão.
+- Em Android ARM64, uma rota experimental realista para provar o engine é executar esse diretório em Termux: instale Node com `pkg install nodejs`, confira `node --version` (precisa ser >=22), então rode `npm ci`, `npm run doctor` e `npm start`. Use Termux obtido de fonte oficial e mantenha a sessão em primeiro plano durante o teste; Android 12 pode encerrar processos em segundo plano. O pacote Termux varia com o tempo, portanto a verificação de versão é obrigatória.
+- Isso é execução separada, não integração do app: o APK não hospeda Node, não inicia o processo e não envia comandos JSONL. A linha upstream antiga do nodejs-mobile (18.20.4) não atende ao requisito do Mineflayer; porém, o fork [digidem/nodejs-mobile](https://github.com/digidem/nodejs-mobile) agora publica Node 24 como `libnode.so` para Android ARM64, compatível em versão com Mineflayer 4.39.0. Portanto, embedding JNI é tecnicamente possível em princípio, mas ainda não foi implementado nem validado neste app. A release Node 24 requer Android API 24+, acima do `minSdk 23` atual. Uma integração real ainda precisa do bridge nativo, serviço/ciclo de vida Android, permissão de rede, assets `node_modules` preparados no build e conexão à interface; não inicie Node por subprocesso (Android não permite `child_process.spawn()` de forma confiável em app).
 - O transporte RakNet padrão de Bedboo requer x64; não o trate como compatível com ARM/Android. O upstream documenta NetherNet como alternativa JavaScript pura, mas este adaptador não força nem valida transportes.
 - A entrada é JSON Lines por `stdin`; cada resposta ou evento é um objeto JSON em uma única linha de `stdout`. Saída de diagnóstico de terceiros é silenciada para manter o protocolo limpo.
 - Cada chamada `start` inicia uma conexão **somente porque recebeu esse comando**. O processo não conecta bots automaticamente ao iniciar.
@@ -20,6 +22,8 @@ Motor Node.js com seleção explícita entre bots **Java** (Mineflayer) e **Bedr
 ```
 
 `edition` é obrigatório e usa `java` ou `bedrock` em minúsculas. Para Java, `port` é opcional (padrão 25565) e `version` é opcional. `botId` aceita letras/números, ponto, hífen e sublinhado, com até 64 caracteres.
+
+A reconexão automática é opcional: adicione `"reconnect":true` ao comando `start`. Ela fica desligada por padrão e tenta novamente sem limite de tentativas, com espera crescente de 1 a 30 segundos. `stop` e o encerramento do motor cancelam as tentativas. Após erro ou expulsão, uma nova conexão só é tentada quando o cliente antigo confirmar encerramento; se isso não acontecer, não há reconexão, evitando clientes simultâneos. Não existe limite de tempo de funcionamento imposto pelo motor; o servidor e o sistema operacional ainda podem encerrar a conexão. A opção ainda não está integrada à interface Android.
 
 Autenticação Microsoft:
 
