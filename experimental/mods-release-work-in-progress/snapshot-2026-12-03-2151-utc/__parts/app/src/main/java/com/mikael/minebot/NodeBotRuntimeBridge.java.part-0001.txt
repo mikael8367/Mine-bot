@@ -1,0 +1,131 @@
+package com.mikael.minebot;
+
+import android.content.Context;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+/** Adapts the JSONL engine protocol to the service's per-profile runtime contract. */
+public final class NodeBotRuntimeBridge implements BotRuntimeBridge {
+    private static final long START_TIMEOUT_SECONDS = 120;
+    private static final Set<String> ENGINE_EVENTS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "starting", "connected", "logged_in", "spawned", "health", "kicked",
+            "disconnected", "error", "reconnecting", "stopping", "stopped",
+            "authentication_required")));
+    private static NodeBotRuntimeBridge processInstance;
+
+    /** One process-wide instance is required: nodejs-mobile cannot be restarted in-process. */
+    public static synchronized NodeBotRuntimeBridge getInstance(Context context) {
+        if (processInstance == null) processInstance = new NodeBotRuntimeBridge(context);
+        return processInstance;
+    }
+
+    private final Context appContext;
+    private volatile AndroidNodeRuntime runtime;
+    private final ExecutorService writes = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "MineBot-node-bridge-writes");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final CompletableFuture<Void> ready = new CompletableFuture<>();
+    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+    private final Map<String, CompletableFuture<JSONObject>> responses = new ConcurrentHashMap<>();
+    private final AtomicLong requestIds = new AtomicLong();
+    private final Object lifecycleLock = new Object();
+    private volatile boolean runtimeStarted;
+    private volatile boolean runtimeDead;
+    private volatile String runtimeFailure;
+    private Runnable runtimeOwnershipListener;
+
+    private NodeBotRuntimeBridge(Context context) {
+        if (context == null) throw new IllegalArgumentException("context não pode ser nulo");
+        appContext = context.getApplicationContext();
+    }
+
+    /**
+     * node::Start is a process singleton and cannot be restarted after shutdown. Keep the service
+     * as a foreground owner for as long as this runtime is alive, including between bot sessions.
+     */
+    @Override public boolean requiresForegroundOwnership() {
+        return runtimeStarted && !runtimeDead;
+    }
+
+    @Override public void setRuntimeOwnershipListener(Runnable listener) {
+        Runnable notify = null;
+        synchronized (lifecycleLock) {
+            runtimeOwnershipListener = listener;
+            if (runtimeDead) notify = listener;
+        }
+        notifyOwnershipEnded(notify);
+    }
+
+    private static void notifyOwnershipEnded(Runnable listener) {
+        if (listener == null) return;
+        try { listener.run(); } catch (RuntimeException ignored) { /* service callback is best effort */ }
+    }
+
+    @Override public RuntimeHandle start(BotSpec bot, EventListener listener) throws Exception {
+        if (bot == null || listener == null) throw new IllegalArgumentException("Bot e listener são obrigatórios");
+        if (!"JAVA".equals(bot.edition)) {
+            throw new IllegalArgumentException("BEDROCK_UNAVAILABLE: o engine Android só configura Mineflayer Java");
+        }
+
+        String engineId;
+        Session session;
+        do {
+            engineId = "b-" + UUID.randomUUID().toString();
+            session = new Session(engineId, listener);
+        } while (sessions.putIfAbsent(engineId, session) != null);
+        boolean commandSent = false;
+        CompletableFuture<JSONObject> startResponse = null;
+        try {
+            ensureRuntimeStarted();
+            await(ready, START_TIMEOUT_SECONDS, "NODE_READY_TIMEOUT");
+            if (runtimeDead) throw new IllegalStateException("NODE_RUNTIME_UNAVAILABLE");
+
+            JSONObject command = new JSONObject();
+            command.put("command", "start");
+            command.put("id", nextRequestId());
+            command.put("botId", engineId);
+            command.put("edition", "java");
+            command.put("host", bot.host);
+            command.put("port", bot.port);
+            command.put("version", bot.version);
+            command.put("auth", new JSONObject().put("type", "offline").put("username", bot.name));
+            command.put("reconnect", bot.autoReconnect);
+
+            startResponse = request(command);
+            commandSent = true;
+            JSONObject envelope = await(startResponse, START_TIMEOUT_SECONDS, "ENGINE_START_TIMEOUT");
+            if (!envelope.optBoolean("ok", false)) {
+                JSONObject error = envelope.optJSONObject("error");
+                if (isPreAcceptanceError(error)) commandSent = false;
+                throw engineRejection(error);
+            }
+            JSONObject result = envelope.optJSONObject("result");
+            String acceptedState = result == null ? "" : result.optString("state", "");
+            if (result == null || !engineId.equals(result.optString("botId", null))
+                    || !isKnownState(acceptedState) || "stopped".equals(acceptedState)
+                    || session.terminal.get()) {
+                throw new IllegalStateException("ENGINE_START_PROTOCOL_ERROR");
+            }
+            session.accepted.set(true);
+            if (session.s
