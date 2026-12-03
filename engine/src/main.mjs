@@ -1,7 +1,7 @@
-import readline from 'node:readline';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createEngine, errorPayload } from './engine.mjs';
+import { consumeJsonLines } from './jsonl-input.mjs';
 
 async function loadBedrockFactory() {
   const configuredModule = process.env.MINE_BOT_BEDBOO_MODULE;
@@ -57,14 +57,9 @@ try {
 process.on('uncaughtException', () => { void fatal(); });
 process.on('unhandledRejection', () => { void fatal(); });
 
-const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
 let queue = Promise.resolve();
-input.on('line', line => {
+function enqueueLine(line) {
   queue = queue.then(async () => {
-    if (Buffer.byteLength(line, 'utf8') > engine.maxLineBytes) {
-      write({ type: 'response', id: null, ok: false, error: { code: 'LINE_TOO_LARGE', message: 'Linha excede o limite de 64 KiB.' } });
-      return;
-    }
     let request;
     try { request = JSON.parse(line); } catch {
       write({ type: 'response', id: null, ok: false, error: { code: 'INVALID_JSON', message: 'Linha não contém JSON válido.' } });
@@ -79,13 +74,24 @@ input.on('line', line => {
       write({ type: 'response', id, ok: false, error: errorPayload(error) });
     }
   }).catch(() => { void fatal(); });
-});
+}
 
-input.on('close', () => {
-  queue.finally(async () => {
-    await engine.shutdown();
-    if (process.exitCode === undefined) process.exitCode = 0;
-  });
+function enqueueOversizedLine() {
+  queue = queue.then(() => {
+    write({ type: 'response', id: null, ok: false, error: { code: 'LINE_TOO_LARGE', message: 'Linha excede o limite de 64 KiB.' } });
+  }).catch(() => { void fatal(); });
+}
+
+const stopReading = consumeJsonLines(process.stdin, {
+  maxLineBytes: engine.maxLineBytes,
+  onLine: enqueueLine,
+  onLineTooLarge: enqueueOversizedLine,
+  onEnd: () => {
+    queue.finally(async () => {
+      await engine.shutdown();
+      if (process.exitCode === undefined) process.exitCode = 0;
+    });
+  }
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
@@ -93,7 +99,8 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     if (exiting) return;
     exiting = true;
     process.exitCode = signal === 'SIGINT' ? 130 : 143;
-    input.close();
+    stopReading();
+    process.stdin.pause();
     void engine.shutdown().finally(() => process.exit());
   });
 }
