@@ -1,0 +1,136 @@
+\"}";
+
+            ServerSocket listenerSocket = new ServerSocket();
+            server = listenerSocket;
+            listenerSocket.setReuseAddress(false);
+            listenerSocket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 4);
+            listenerSocket.setSoTimeout(ACCEPT_TIMEOUT_MS);
+            final int port = listenerSocket.getLocalPort();
+            final String entry = new File(project, "src/android-main.mjs").getAbsolutePath();
+            final String projectPath = project.getAbsolutePath();
+
+            Thread embedded = new Thread(() -> {
+                if (!NODE_CLAIMED.compareAndSet(false, true)) {
+                    nativeExitCode = -11;
+                    reportError("NODE_ALREADY_STARTED");
+                    closeQuietly(server);
+                    return;
+                }
+                int result;
+                try {
+                    result = nativeStart(new String[]{"node", entry, Integer.toString(port), token}, projectPath);
+                } catch (RuntimeException | LinkageError failure) {
+                    result = -10;
+                }
+                nativeExitCode = result;
+                closeQuietly(server);
+            }, "minebot-node-runtime");
+            embedded.setDaemon(true);
+            nodeThread = embedded;
+            embedded.start();
+
+            Socket authenticated = acceptAuthenticated(listenerSocket, expectedHello);
+            if (authenticated == null) {
+                if (!stopRequested) reportError("NODE_BRIDGE_TIMEOUT");
+                return;
+            }
+            peer = authenticated;
+            closeQuietly(listenerSocket);
+            server = null;
+            authenticated.setTcpNoDelay(true);
+            authenticated.setKeepAlive(true);
+            authenticated.setSoTimeout(READY_TIMEOUT_MS);
+            peerOutput = authenticated.getOutputStream();
+            synchronized (writeLock) {
+                peerOutput.write(HELLO_ACK);
+                peerOutput.flush();
+            }
+            // A concurrent stop() may have run between accept() and publishing the socket.
+            if (stopRequested) {
+                try { authenticated.shutdownOutput(); } catch (IOException ignored) { }
+                startStopWatchdog();
+            }
+
+            InputStream input = new BufferedInputStream(authenticated.getInputStream());
+            String line;
+            while ((line = readBoundedLine(input, MAX_LINE_BYTES)) != null) {
+                if ("{\"type\":\"bridge\",\"state\":\"ready\"}".equals(line)) {
+                    authenticated.setSoTimeout(0);
+                    ready = true;
+                    if (readyDelivered.compareAndSet(false, true)) mainHandler.post(listener::onReady);
+                } else {
+                    final String message = line;
+                    mainHandler.post(() -> listener.onMessage(message));
+                }
+            }
+            try { authenticated.shutdownOutput(); } catch (IOException ignored) { }
+            closeQuietly(authenticated);
+            Thread runtimeThread = nodeThread;
+            if (runtimeThread != null) runtimeThread.join(5_000);
+            exitCode = nativeExitCode;
+            if (exitCode == -1 && !stopRequested) reportError("NODE_EXITED_EARLY");
+        } catch (java.net.SocketTimeoutException timeout) {
+            if (!stopRequested) reportError("NODE_READY_TIMEOUT");
+        } catch (IOException failure) {
+            if (!stopRequested) reportError("NODE_BRIDGE_IO");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            if (!stopRequested) reportError("NODE_HOST_INTERRUPTED");
+        } catch (SecurityException failure) {
+            if (!stopRequested) reportError("NODE_ASSET_ACCESS_DENIED");
+        } finally {
+            closeQuietly(peer);
+            closeQuietly(server);
+            peer = null;
+            peerOutput = null;
+            ready = false;
+            deliverStoppedWhenNodeExits(exitCode);
+        }
+    }
+
+    private void startStopWatchdog() {
+        if (!stopWatchdogStarted.compareAndSet(false, true)) return;
+        Thread watchdog = new Thread(() -> {
+            try { Thread.sleep(STOP_GRACE_MS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            Socket stillOpen = peer;
+            if (stillOpen != null && stillOpen.isConnected() && !stillOpen.isClosed()) closeQuietly(stillOpen);
+        }, "minebot-node-stop-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+    }
+
+    private void deliverStoppedWhenNodeExits(int hostExitCode) {
+        Thread runtime = nodeThread;
+        if (runtime == null || !runtime.isAlive()) {
+            deliverStopped(nativeExitCode != -1 ? nativeExitCode : hostExitCode);
+            return;
+        }
+        Thread observer = new Thread(() -> {
+            try { runtime.join(); } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            deliverStopped(nativeExitCode != -1 ? nativeExitCode : hostExitCode);
+        }, "minebot-node-exit-observer");
+        observer.setDaemon(true);
+        observer.start();
+    }
+
+    private void deliverStopped(int result) {
+        if (stoppedDelivered.compareAndSet(false, true)) {
+            mainHandler.post(() -> listener.onStopped(result));
+        }
+    }
+
+    private Socket acceptAuthenticated(ServerSocket listenerSocket, String expectedHello) throws IOException {
+        final byte[] expected = expectedHello.getBytes(StandardCharsets.UTF_8);
+        while (!stopRequested) {
+            final Socket candidate;
+            try {
+                candidate = listenerSocket.accept();
+            } catch (java.net.SocketTimeoutException timeout) {
+                return null;
+            } catch (IOException closed) {
+                if (stopRequested) return null;
+                throw closed;
+         
