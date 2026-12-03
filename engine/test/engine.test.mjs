@@ -145,7 +145,7 @@ test('stops bot, marks disconnect and permits explicit restart with same ID', as
   await engine.handle(start());
   const stopped = await engine.handle({ command: 'stop', botId: 'alpha' });
   assert.equal(stopped.state, 'stopped');
-  assert.equal(clients[0].listenerCount('end') > 0, true);
+  assert.equal(clients[0].listenerCount('end'), 1);
   assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'stopped');
   await engine.handle(start());
   assert.equal(clients.length, 2);
@@ -172,6 +172,58 @@ test('shutdown closes every active bot and ignores stale spawn events', async ()
   await assert.rejects(engine.handle(start('three')), { code: 'SHUTTING_DOWN' });
 });
 
+test('concurrent stop requests share one teardown and do not leak end listeners', async () => {
+  const clients = [];
+  const engine = createEngine({
+    stopTimeoutMs: 1000,
+    createBot: () => {
+      const client = new EventEmitter();
+      client.quitCalls = 0;
+      client.quit = () => { client.quitCalls += 1; };
+      clients.push(client);
+      return client;
+    }
+  });
+  await engine.handle(start());
+  const stopping = { command: 'stop', botId: 'alpha' };
+  const first = engine.handle(stopping);
+  const second = engine.handle(stopping);
+  assert.equal(clients[0].quitCalls, 1);
+  assert.equal(clients[0].listenerCount('end'), 2);
+  clients[0].emit('end');
+  assert.deepEqual(await first, await second);
+  assert.equal(clients[0].listenerCount('end'), 1);
+  assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'stopped');
+});
+
+test('shutdown is idempotent and waits for an already-running stop', async () => {
+  const clients = [];
+  const engine = createEngine({
+    stopTimeoutMs: 1000,
+    createBot: () => {
+      const client = new EventEmitter();
+      client.quitCalls = 0;
+      client.quit = () => { client.quitCalls += 1; };
+      clients.push(client);
+      return client;
+    }
+  });
+  await engine.handle(start());
+  const userStop = engine.handle({ command: 'stop', botId: 'alpha' });
+  const shutdown = engine.shutdown();
+  assert.equal(engine.shutdown(), shutdown);
+  assert.equal(clients[0].quitCalls, 1);
+  clients[0].emit('end');
+  await Promise.all([userStop, shutdown]);
+  assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'stopped');
+  assert.equal(clients[0].listenerCount('end'), 1);
+});
+
+test('rejects invalid stop timeout configuration', () => {
+  assert.throws(() => createEngine({ createBot: () => ({}), stopTimeoutMs: Number.NaN }), TypeError);
+  assert.throws(() => createEngine({ createBot: () => ({}), stopTimeoutMs: -1 }), TypeError);
+});
+
 test('disconnect/error status is observable without exposing dependency messages', async () => {
   const { engine, clients, output } = harness();
   await engine.handle(start());
@@ -182,4 +234,204 @@ test('disconnect/error status is observable without exposing dependency messages
   clients[0].emit('spawn');
   assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'error');
   assert.equal(JSON.stringify(output).includes('private'), false);
+});
+
+function manualTimers() {
+  const timers = [];
+  return {
+    timers,
+    scheduleTimeout(callback, delay) {
+      const timer = { callback, delay, cancelled: false, ran: false, unref() {} };
+      timers.push(timer);
+      return timer;
+    },
+    cancelTimeout(timer) { timer.cancelled = true; },
+    runNext() {
+      const timer = timers.find(item => !item.cancelled && !item.ran);
+      assert.ok(timer, 'expected a pending timer');
+      timer.ran = true;
+      timer.callback();
+      return timer;
+    }
+  };
+}
+
+test('reconnection is off by default and the start option must be boolean', async () => {
+  const { engine, clients, output } = harness();
+  await assert.rejects(engine.handle(start('bad-option', { reconnect: 'yes' })), { code: 'INVALID_ARGUMENT' });
+  await engine.handle(start());
+  clients[0].emit('end');
+  assert.equal(clients.length, 1);
+  assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'disconnected');
+  assert.equal('reconnect' in output[0], false);
+});
+
+test('reconnect retries indefinitely with capped backoff and ignores stale client events', async () => {
+  const timers = manualTimers();
+  const clients = [];
+  const output = [];
+  const engine = createEngine({
+    reconnectInitialDelayMs: 100,
+    reconnectMaxDelayMs: 250,
+    scheduleTimeout: timers.scheduleTimeout,
+    cancelTimeout: timers.cancelTimeout,
+    emit: value => output.push(value),
+    createBot: () => { const client = new EventEmitter(); clients.push(client); return client; }
+  });
+  const result = await engine.handle(start('retry', { reconnect: true }));
+  assert.match(result.message, /reconexão automática habilitada/);
+  assert.equal(output[0].reconnect, true);
+
+  clients[0].emit('error', new Error('accessToken=do-not-log'));
+  clients[0].emit('end');
+  clients[0].emit('end');
+  assert.equal(timers.timers.length, 1, 'error and end schedule only one retry');
+  await assert.rejects(engine.handle(start('retry', { reconnect: true })), { code: 'DUPLICATE_BOT' });
+  assert.equal(JSON.stringify(output).includes('do-not-log'), false);
+
+  const delays = [];
+  for (let retry = 0; retry < 5; retry += 1) {
+    const timer = timers.runNext();
+    delays.push(timer.delay);
+    assert.equal(clients.length, retry + 2);
+    if (retry === 0) {
+      clients[0].emit('spawn');
+      assert.equal((await engine.handle({ command: 'status', botId: 'retry' })).state, 'connecting');
+      clients[1].emit('spawn');
+      const recovered = await engine.handle({ command: 'status', botId: 'retry' });
+      assert.equal(recovered.state, 'spawned');
+      assert.equal(recovered.lastError, undefined);
+    }
+    clients[retry + 1].emit('end');
+  }
+  assert.deepEqual(delays, [100, 100, 200, 250, 250]);
+  assert.equal(output.filter(item => item.event === 'spawned').length, 1);
+  assert.equal(JSON.stringify(output).includes('do-not-log'), false);
+});
+
+test('explicit stop and shutdown cancel pending reconnects, including timer races', async () => {
+  const timers = manualTimers();
+  const clients = [];
+  const engine = createEngine({
+    scheduleTimeout: timers.scheduleTimeout,
+    cancelTimeout: timers.cancelTimeout,
+    createBot: () => { const client = new EventEmitter(); client.quit = () => client.emit('end'); clients.push(client); return client; }
+  });
+  await engine.handle(start('user-stop', { reconnect: true }));
+  clients[0].emit('end');
+  const userRetry = timers.timers[0];
+  const stopped = await engine.handle({ command: 'stop', botId: 'user-stop' });
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(userRetry.cancelled, true);
+  userRetry.callback();
+  assert.equal(clients.length, 1);
+
+  await engine.handle(start('shutdown-stop', { reconnect: true }));
+  clients[1].emit('end');
+  const shutdownRetry = timers.timers[1];
+  await engine.shutdown();
+  assert.equal(shutdownRetry.cancelled, true);
+  shutdownRetry.callback();
+  assert.equal(clients.length, 2);
+  assert.equal((await engine.handle({ command: 'status', botId: 'shutdown-stop' })).state, 'stopped');
+});
+
+test('Bedrock adapter receives the same opt-in retry behavior', async () => {
+  const timers = manualTimers();
+  const clients = [];
+  const engine = createEngine({
+    createBot: () => { throw new Error('Java factory must not run'); },
+    createBedrockBot: options => { const client = new EventEmitter(); client.options = options; clients.push(client); return client; },
+    scheduleTimeout: timers.scheduleTimeout,
+    cancelTimeout: timers.cancelTimeout
+  });
+  await engine.handle({ command: 'start', botId: 'bedrock-retry', edition: 'bedrock', host: 'bds.example', username: 'BedrockBot', reconnect: true });
+  clients[0].emit('end');
+  timers.runNext();
+  assert.equal(clients.length, 2);
+  assert.deepEqual(clients[1].options, clients[0].options);
+  assert.equal((await engine.handle({ command: 'status', botId: 'bedrock-retry' })).state, 'connecting');
+});
+
+test('factory failures during retries stay redacted and are retried again', async () => {
+  const timers = manualTimers();
+  const clients = [];
+  const output = [];
+  let calls = 0;
+  const engine = createEngine({
+    scheduleTimeout: timers.scheduleTimeout,
+    cancelTimeout: timers.cancelTimeout,
+    emit: value => output.push(value),
+    createBot: () => {
+      calls += 1;
+      if (calls === 2) throw new Error('password=private');
+      const client = new EventEmitter();
+      clients.push(client);
+      return client;
+    }
+  });
+  await engine.handle(start('factory-retry', { reconnect: true }));
+  clients[0].emit('end');
+  timers.runNext();
+  assert.equal((await engine.handle({ command: 'status', botId: 'factory-retry' })).state, 'error');
+  assert.equal(JSON.stringify(output).includes('private'), false);
+  timers.runNext();
+  assert.equal(calls, 3);
+  assert.equal(clients.length, 2);
+  assert.equal((await engine.handle({ command: 'status', botId: 'factory-retry' })).state, 'connecting');
+});
+
+test('error and kicked request client closure but retry only after a real end', async () => {
+  for (const terminalEvent of ['error', 'kicked']) {
+    const timers = manualTimers();
+    const clients = [];
+    const engine = createEngine({
+      scheduleTimeout: timers.scheduleTimeout,
+      cancelTimeout: timers.cancelTimeout,
+      createBot: () => {
+        const client = new EventEmitter();
+        client.closeCalls = 0;
+        client.quit = () => { client.closeCalls += 1; };
+        clients.push(client);
+        return client;
+      }
+    });
+
+    await engine.handle(start(`wait-${terminalEvent}`, { reconnect: true }));
+    clients[0].emit(terminalEvent, new Error('safe-redaction-check'));
+    assert.equal(clients[0].closeCalls, 1);
+    assert.equal(timers.timers.length, 0, `${terminalEvent} alone must not schedule a retry`);
+    assert.equal(clients.length, 1, 'a replacement must not overlap the old client');
+
+    clients[0].emit('end');
+    assert.equal(timers.timers.length, 1);
+    timers.runNext();
+    assert.equal(clients.length, 2);
+  }
+});
+
+test('stop with a pending reconnect closes the ended client and cancels its retry', async () => {
+  const timers = manualTimers();
+  const clients = [];
+  const engine = createEngine({
+    scheduleTimeout: timers.scheduleTimeout,
+    cancelTimeout: timers.cancelTimeout,
+    createBot: () => {
+      const client = new EventEmitter();
+      client.closeCalls = 0;
+      client.quit = () => { client.closeCalls += 1; };
+      clients.push(client);
+      return client;
+    }
+  });
+
+  await engine.handle(start('stop-pending', { reconnect: true }));
+  clients[0].emit('end');
+  const retry = timers.timers[0];
+  const result = await engine.handle({ command: 'stop', botId: 'stop-pending' });
+  assert.equal(result.state, 'stopped');
+  assert.equal(retry.cancelled, true);
+  assert.equal(clients[0].closeCalls, 1);
+  retry.callback();
+  assert.equal(clients.length, 1);
 });
