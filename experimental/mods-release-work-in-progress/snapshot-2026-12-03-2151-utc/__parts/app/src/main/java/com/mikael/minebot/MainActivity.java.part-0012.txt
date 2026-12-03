@@ -1,0 +1,82 @@
+"Rascunho não salvo")
+                    .setMessage("Descartar o rascunho atual e abrir este perfil para edição?")
+                    .setNegativeButton("Continuar editando rascunho", (d, w) -> { })
+                    .setPositiveButton("Descartar e editar", (d, w) -> {
+                        releaseUnusedModUriPermissions(new ArrayList<>(draftNewModJarUris), new ArrayList<String>());
+                        draftNewModJarUris.clear();
+                        beginEdit(profile);
+                    }).show();
+        } else beginEdit(profile);
+    }
+
+    private void beginEdit(BotProfile profile) {
+        draftId = profile.id;
+        draftName = profile.name == null ? "" : profile.name;
+        draftHost = profile.host == null ? "" : profile.host;
+        draftPort = String.valueOf(profile.port);
+        draftEdition = "BEDROCK".equals(profile.edition) ? "BEDROCK" : "JAVA";
+        draftAutoReconnect = profile.autoReconnect;
+        draftModJarUris.clear();
+        draftModJarUris.addAll(profile.modJarUris);
+        if ("BEDROCK".equals(draftEdition)) {
+            draftVersion = "1.21.1";
+            draftCustomVersion = "";
+            draftBedrockVersion = profile.version == null ? "" : profile.version;
+            customVersionSelected = false;
+        } else {
+            draftVersion = profile.version == null ? "" : profile.version;
+            // BotProfile stores only the version string; preserve unknown/saved IDs as selectable entries.
+            customVersionSelected = draftVersion.isEmpty();
+            draftCustomVersion = "";
+            draftBedrockVersion = "1.21.1";
+        }
+        draftDirty = false;
+        recordLogEvent("PROFILE_EDIT_STARTED");
+        showScreen();
+        content.post(() -> {
+            if (content.getParent() instanceof ScrollView) {
+                ((ScrollView) content.getParent()).fullScroll(View.FOCUS_DOWN);
+            }
+        });
+    }
+
+    private void confirmDelete(BotProfile profile) {
+        String message = "Excluir o perfil " + (profile.name == null ? "sem nome" : profile.name) + " deste aparelho? Esta ação não pode ser desfeita.";
+        if (draftDirty && profile.id.equals(draftId)) message += " As alterações ainda não salvas deste perfil também serão descartadas.";
+        new AlertDialog.Builder(this).setTitle("Excluir perfil?").setMessage(message)
+                .setNegativeButton("Cancelar", (d, w) -> { })
+                .setPositiveButton("Excluir", (d, w) -> deleteProfile(profile)).show();
+    }
+
+    private void deleteProfile(BotProfile profile) {
+        if (!loadProfiles()) { showScreen(); toast("Falha de leitura; perfil não foi excluído."); return; }
+        try {
+            if (!profileStore.delete(profile.id)) { recordLogEvent("PROFILE_DELETE_FAILED"); toast("Não foi possível excluir o perfil."); return; }
+            releaseUnusedModUriPermissions(new ArrayList<>(profile.modJarUris), new ArrayList<String>());
+            if (profile.id.equals(draftId)) resetDraft();
+            recordLogEvent("PROFILE_DELETED");
+            toast("Perfil excluído."); showScreen();
+        } catch (RuntimeException e) { recordLogEvent("PROFILE_DELETE_FAILED"); toast("Falha ao excluir o perfil."); }
+    }
+
+    private void confirmDiscard(String message, Runnable action) {
+        if (!draftDirty) { action.run(); return; }
+        new AlertDialog.Builder(this).setTitle("Descartar rascunho?").setMessage(message)
+                .setNegativeButton("Manter rascunho", (d, w) -> { })
+                .setPositiveButton("Descartar", (d, w) -> action.run()).show();
+    }
+
+    private void resetDraftAndRefresh() { resetDraft(); showScreen(); }
+
+    private void resetDraft() {
+        releaseUnusedModUriPermissions(new ArrayList<>(draftNewModJarUris), new ArrayList<String>());
+        draftNewModJarUris.clear();
+        draftId = null; draftName = ""; draftHost = ""; draftPort = "25565";
+        draftVersion = "1.21.1"; draftCustomVersion = ""; draftBedrockVersion = "1.21.1"; draftEdition = "JAVA";
+        draftAutoReconnect = false;
+        draftModJarUris.clear();
+        draftDirty = false; customVersionSelected = false;
+    }
+
+    private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
+}

@@ -1,0 +1,99 @@
+etras ASCII, números ou _."); nameField.requestFocus(); return;
+        }
+        if (!validHost(draftHost)) { hostField.setError("Informe domínio/IP sem espaços, protocolo ou porta."); hostField.requestFocus(); return; }
+        if (draftPort == null || !draftPort.matches("[0-9]{1,5}")) { portField.setError("Informe uma porta entre 1 e 65535."); portField.requestFocus(); return; }
+        int port;
+        try { port = Integer.parseInt(draftPort); } catch (NumberFormatException e) { portField.setError("Informe uma porta entre 1 e 65535."); portField.requestFocus(); return; }
+        if (port < 1 || port > 65535) { portField.setError("Informe uma porta entre 1 e 65535."); portField.requestFocus(); return; }
+        int versionPosition = versionSpinner.getSelectedItemPosition();
+        boolean customJavaVersion = !bedrock && versionPosition >= 0
+                && versionPosition < displayedJavaVersionIds.size()
+                && CUSTOM_VERSION_ID.equals(displayedJavaVersionIds.get(versionPosition));
+        String version = bedrock ? (draftBedrockVersion == null ? "" : draftBedrockVersion.trim())
+                : customJavaVersion ? draftCustomVersion.trim()
+                : versionPosition >= 0 && versionPosition < displayedJavaVersionIds.size()
+                ? displayedJavaVersionIds.get(versionPosition) : draftVersion;
+        boolean keepUnknownLegacyVersion = !bedrock && version.isEmpty() && draftId != null;
+        if ((!keepUnknownLegacyVersion && version.isEmpty()) || !validVersion(version)) {
+            EditText invalidVersionField = bedrock ? bedrockVersionField : customVersionField;
+            invalidVersionField.setError("Digite uma versão sem espaços, até 64 caracteres."); invalidVersionField.requestFocus(); return;
+        }
+        String id = draftId == null ? UUID.randomUUID().toString() : draftId;
+        ArrayList<String> previouslyAssociatedModUris = new ArrayList<>();
+        for (BotProfile existing : profiles) {
+            if (existing != null && id.equals(existing.id)) {
+                previouslyAssociatedModUris.addAll(existing.modJarUris);
+                break;
+            }
+        }
+        final BotProfile profile;
+        try { profile = new BotProfile(id, draftName, draftHost, port, version,
+                bedrock ? "BEDROCK" : "JAVA", draftAutoReconnect, draftModJarUris); }
+        catch (IllegalArgumentException e) { toast("Os dados do perfil são inválidos; o rascunho foi mantido."); return; }
+        try {
+            if (!profileStore.save(profile)) { recordLogEvent("PROFILE_SAVE_FAILED"); toast("Não foi possível salvar o perfil."); return; }
+            releaseUnusedModUriPermissions(previouslyAssociatedModUris, draftModJarUris);
+            recordLogEvent(draftId == null ? "PROFILE_CREATED" : "PROFILE_UPDATED");
+            resetDraft(); toast("Perfil salvo localmente."); showScreen();
+        } catch (RuntimeException e) { recordLogEvent("PROFILE_SAVE_FAILED"); toast("Falha ao salvar. O rascunho foi mantido."); }
+    }
+
+    private void releaseUnusedModUriPermissions(List<String> previousUris, List<String> currentUris) {
+        if (previousUris == null || previousUris.isEmpty()) return;
+        final List<BotProfile> savedProfiles;
+        try {
+            savedProfiles = profileStore.load();
+        } catch (RuntimeException e) {
+            return; // Keep grants if storage cannot be verified.
+        }
+        for (String previous : previousUris) {
+            if (currentUris.contains(previous)) continue;
+            boolean stillReferenced = false;
+            for (BotProfile saved : savedProfiles) {
+                if (saved != null && saved.modJarUris.contains(previous)) {
+                    stillReferenced = true;
+                    break;
+                }
+            }
+            if (!stillReferenced) {
+                try {
+                    getContentResolver().releasePersistableUriPermission(Uri.parse(previous),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (SecurityException | IllegalArgumentException ignored) { }
+            }
+        }
+    }
+
+    private boolean validBedrockName(String name) {
+        if (name == null || name.isEmpty() || name.codePointCount(0, name.length()) > 32) return false;
+        int first = name.codePointAt(0), last = name.codePointBefore(name.length());
+        if (Character.isWhitespace(first) || Character.isSpaceChar(first)
+                || Character.isWhitespace(last) || Character.isSpaceChar(last)) return false;
+        for (int offset = 0; offset < name.length();) {
+            int codePoint = name.codePointAt(offset);
+            if (Character.isISOControl(codePoint)) return false;
+            offset += Character.charCount(codePoint);
+        }
+        return true;
+    }
+
+    private boolean validVersion(String version) {
+        if (version == null || version.length() > 64) return false;
+        for (int i = 0; i < version.length(); i++) {
+            char c = version.charAt(i);
+            if (Character.isWhitespace(c) || Character.isISOControl(c)) return false;
+        }
+        return true;
+    }
+
+    private boolean validHost(String host) {
+        if (host == null || host.isEmpty() || host.length() > 253 || host.matches(".*\\s+.*") || host.contains("://") || host.contains("/") || host.contains("\\") || host.contains("@") || host.contains("?") || host.contains("#")) return false;
+        // Colon is allowed only as part of an IPv6 literal; ports must be entered separately.
+        if (host.startsWith("[") || host.endsWith("]")) return host.matches("\\[[0-9A-Fa-f:.%]+\\]") && host.indexOf(':') >= 0;
+        if (host.indexOf(':') >= 0) return host.matches("[0-9A-Fa-f:.%]+") && host.indexOf(':') != host.lastIndexOf(':');
+        return host.matches("[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?");
+    }
+
+    private void requestEdit(BotProfile profile) {
+        if (draftDirty) {
+            new AlertDialog.Builder(this).setTitle(
