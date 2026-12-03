@@ -1,20 +1,4 @@
-shToken=private-value'));
-  assert.equal(JSON.stringify(output).includes('private-value'), false);
-  assert.equal(JSON.stringify(output).includes('ABCD-EFGH'), true);
-  assert.equal(output.find(item => item.event === 'error').message, 'O bot encontrou um erro de conexão.');
-});
-
-test('blocks credentials, invalid hosts, invalid ports and duplicate active IDs', async () => {
-  const { engine, clients } = harness();
-  await assert.rejects(engine.handle(start('alpha', { auth: { ...offline, password: 'must-not-leak' } })), { code: 'CREDENTIALS_FORBIDDEN' });
-  await assert.rejects(engine.handle(start('alpha', { host: 'bad host' })), { code: 'INVALID_ARGUMENT' });
-  await assert.rejects(engine.handle(start('alpha', { port: 65536 })), { code: 'INVALID_ARGUMENT' });
-  await engine.handle(start());
-  await assert.rejects(engine.handle(start()), { code: 'DUPLICATE_BOT' });
-  assert.equal(clients.length, 1);
-});
-
-test('Microsoft auth passes only account identifier and provides safe device-code event', async () => {
+vent', async () => {
   const { engine, clients, output } = harness();
   await engine.handle(start('ms', { auth: { type: 'microsoft', username: 'mikael@example.com' } }));
   const options = clients[0].options;
@@ -96,4 +80,56 @@ test('concurrent stop requests share one teardown and do not leak end listeners'
   assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'stopped');
 });
 
-test('shutdown is idempotent and waits for an already-running stop', async () => 
+test('shutdown is idempotent and waits for an already-running stop', async () => {
+  const clients = [];
+  const engine = createEngine({
+    stopTimeoutMs: 1000,
+    createBot: () => {
+      const client = new EventEmitter();
+      client.quitCalls = 0;
+      client.quit = () => { client.quitCalls += 1; };
+      clients.push(client);
+      return client;
+    }
+  });
+  await engine.handle(start());
+  const userStop = engine.handle({ command: 'stop', botId: 'alpha' });
+  const shutdown = engine.shutdown();
+  assert.equal(engine.shutdown(), shutdown);
+  assert.equal(clients[0].quitCalls, 1);
+  clients[0].emit('end');
+  await Promise.all([userStop, shutdown]);
+  assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'stopped');
+  assert.equal(clients[0].listenerCount('end'), 1);
+});
+
+test('rejects invalid stop timeout configuration', () => {
+  assert.throws(() => createEngine({ createBot: () => ({}), stopTimeoutMs: Number.NaN }), TypeError);
+  assert.throws(() => createEngine({ createBot: () => ({}), stopTimeoutMs: -1 }), TypeError);
+});
+
+test('disconnect/error status is observable without exposing dependency messages', async () => {
+  const { engine, clients, output } = harness();
+  await engine.handle(start());
+  clients[0].emit('error', new Error('refreshToken=private'));
+  const current = await engine.handle({ command: 'status', botId: 'alpha' });
+  assert.equal(current.state, 'error');
+  assert.equal(current.lastError, 'BOT_ERROR');
+  clients[0].emit('spawn');
+  assert.equal((await engine.handle({ command: 'status', botId: 'alpha' })).state, 'error');
+  assert.equal(JSON.stringify(output).includes('private'), false);
+});
+
+function manualTimers() {
+  const timers = [];
+  return {
+    timers,
+    scheduleTimeout(callback, delay) {
+      const timer = { callback, delay, cancelled: false, ran: false, unref() {} };
+      timers.push(timer);
+      return timer;
+    },
+    cancelTimeout(timer) { timer.cancelled = true; },
+    runNext() {
+      const timer = timers.find(item => !item.cancelled && !item.ran);
+      assert.ok(ti
