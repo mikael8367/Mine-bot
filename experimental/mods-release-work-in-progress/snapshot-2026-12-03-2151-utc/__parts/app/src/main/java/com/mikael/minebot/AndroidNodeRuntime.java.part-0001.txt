@@ -1,0 +1,143 @@
+package com.mikael.minebot;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.util.Base64;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Embeds nodejs-mobile in this app process and bridges JSON Lines over authenticated loopback. */
+public final class AndroidNodeRuntime implements AutoCloseable {
+    private static final String ASSET_ROOT = "nodejs-project";
+    private static final String EXPECTED_RUNTIME_VERSION = "nodejs-mobile-24.20.0-0";
+    private static final int MAX_LINE_BYTES = 64 * 1024;
+    private static final int ACCEPT_TIMEOUT_MS = 30_000;
+    private static final int READY_TIMEOUT_MS = 30_000;
+    private static final int STOP_GRACE_MS = 10_000;
+    private static final byte[] HELLO_ACK = "{\"type\":\"hello_ack\"}\n".getBytes(StandardCharsets.UTF_8);
+    // node::Start owns process-global Node state; prevent separate runtime instances from invoking it twice.
+    private static final AtomicBoolean NODE_CLAIMED = new AtomicBoolean(false);
+
+    static {
+        System.loadLibrary("node");
+        System.loadLibrary("minebot_node_bridge");
+    }
+
+    public interface Listener {
+        /** The Node process loaded Mineflayer and is ready to receive engine JSONL commands. */
+        void onReady();
+        /** One response or asynchronous engine event, encoded as a single JSON object. */
+        void onMessage(String jsonLine);
+        /** A stable, non-sensitive error identifier; never includes arbitrary Node error text. */
+        void onError(String code);
+        /** Called when the embedded Node event loop exits. */
+        void onStopped(int exitCode);
+    }
+
+    private final Context appContext;
+    private final Listener listener;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean started = new AtomicBoolean(false);
+    private final AtomicBoolean errorDelivered = new AtomicBoolean(false);
+    private final AtomicBoolean stoppedDelivered = new AtomicBoolean(false);
+    private final AtomicBoolean readyDelivered = new AtomicBoolean(false);
+    private final AtomicBoolean stopWatchdogStarted = new AtomicBoolean(false);
+    private final Object writeLock = new Object();
+
+    private volatile boolean stopRequested;
+    private volatile boolean ready;
+    private volatile Socket peer;
+    private volatile ServerSocket server;
+    private volatile Thread nodeThread;
+    private volatile OutputStream peerOutput;
+    private volatile int nativeExitCode = -1;
+
+    public AndroidNodeRuntime(Context context, Listener listener) {
+        if (context == null) throw new IllegalArgumentException("context não pode ser nulo");
+        if (listener == null) throw new IllegalArgumentException("listener não pode ser nulo");
+        this.appContext = context.getApplicationContext();
+        this.listener = listener;
+    }
+
+    /** Starts at most once per instance. Node itself is a process singleton and cannot be restarted. */
+    public void start() {
+        if (stopRequested) throw new IllegalStateException("Runtime já encerrado.");
+        if (!started.compareAndSet(false, true)) throw new IllegalStateException("Runtime já iniciado.");
+        Thread host = new Thread(this::runHost, "minebot-node-host");
+        host.start();
+    }
+
+    /** Sends a single engine JSONL command. Returns false unless the authenticated bridge is ready. */
+    public boolean send(String jsonLine) {
+        if (jsonLine == null) return false;
+        byte[] bytes = jsonLine.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length < 1 || bytes.length > MAX_LINE_BYTES || jsonLine.indexOf('\n') >= 0 || jsonLine.indexOf('\r') >= 0) return false;
+        OutputStream output = peerOutput;
+        if (!ready || output == null || stopRequested) return false;
+        synchronized (writeLock) {
+            try {
+                output.write(bytes);
+                output.write('\n');
+                output.flush();
+                return true;
+            } catch (IOException failure) {
+                return false;
+            }
+        }
+    }
+
+    /** Sends EOF to the JSONL input; the engine then stops all bots before Node exits. */
+    public void stop() {
+        stopRequested = true;
+        ready = false;
+        Socket connected = peer;
+        if (connected != null) {
+            try {
+                synchronized (writeLock) { connected.shutdownOutput(); }
+            } catch (IOException ignored) { closeQuietly(connected); }
+            startStopWatchdog();
+        } else {
+            closeQuietly(server);
+        }
+    }
+
+    @Override public void close() { stop(); }
+
+    private void runHost() {
+        int exitCode = -1;
+        try {
+            if (stopRequested) return;
+            final File project;
+            try {
+                project = prepareProject();
+            } catch (IOException invalidAssets) {
+                if (!stopRequested) reportError("NODE_ASSET_PREPARE_FAILED");
+                return;
+            }
+            if (stopRequested) return;
+
+            byte[] tokenBytes = new byte[32];
+            new SecureRandom().nextBytes(tokenBytes);
+            String token = Base64.encodeToString(tokenBytes,
+                    Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+            String expectedHello = "{\"type\":\"hello\",\"token\":\"" + token + "
