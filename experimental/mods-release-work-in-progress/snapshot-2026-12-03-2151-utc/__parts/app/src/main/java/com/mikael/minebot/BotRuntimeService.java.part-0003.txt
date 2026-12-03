@@ -1,0 +1,139 @@
+  }
+
+    private void onHandleReady(BotRun run, BotRuntimeBridge.RuntimeHandle handle) {
+        if (runs.get(run.spec.profileId) != run) {
+            // A terminal callback may have arrived before start() returned. Do not leak a late handle.
+            invokeStop(handle, run);
+            return;
+        }
+        run.handle = handle;
+        if (run.stopRequested || shuttingDown) requestStop(run.spec.profileId);
+        updateNotification();
+    }
+
+    private void onStartFailed(BotRun run, String message) {
+        if (runs.get(run.spec.profileId) != run) return;
+        runs.remove(run.spec.profileId);
+        emitServiceEvent("SERVICE_RUNTIME_START_FAILED", run.spec.profileId, run.runId, null, message);
+        updateNotification();
+        stopIfIdle();
+    }
+
+    private void onStartPending(BotRun run, BotRuntimeBridge.StartPendingException pending) {
+        if (runs.get(run.spec.profileId) != run) {
+            invokeStop(pending.getHandle(), run);
+            return;
+        }
+        run.handle = pending.getHandle();
+        run.stopRequested = true;
+        run.startOutcomeUnknown = true;
+        emitServiceEvent("SERVICE_RUNTIME_START_UNCONFIRMED", run.spec.profileId, run.runId, null,
+                "O comando pode ter chegado ao engine; aguardando confirmação de encerramento.");
+        updateNotification();
+        // Node bridge has already queued cleanup; this idempotent request also covers other bridges.
+        invokeStop(run.handle, run);
+    }
+
+    private void onRuntimeEvent(BotRun run, String event, String state, String message) {
+        // Ignore callbacks from an old generation after a profile has been stopped/restarted.
+        if (runs.get(run.spec.profileId) != run) return;
+        if (!isRuntimeEvent(event)) {
+            emitServiceEvent("SERVICE_BRIDGE_PROTOCOL_ERROR", run.spec.profileId, run.runId, null,
+                    "Bridge emitted an invalid event code");
+            return;
+        }
+        emit(event, run.spec, run.runId, state, message);
+        if ("RUNTIME_STOPPED".equals(event) && runs.get(run.spec.profileId) == run) {
+            runs.remove(run.spec.profileId);
+            updateNotification();
+            stopIfIdle();
+        }
+    }
+
+    private void requestStop(String profileId) {
+        if (profileId == null || profileId.trim().isEmpty()) {
+            emitServiceEvent("SERVICE_COMMAND_REJECTED", null, null, null, "Missing profileId");
+            stopIfIdle();
+            return;
+        }
+        BotRun run = runs.get(profileId);
+        if (run == null) {
+            emitServiceEvent("SERVICE_BOT_NOT_RUNNING", profileId, null, null,
+                    "No managed session exists for this profile");
+            stopIfIdle();
+            return;
+        }
+        run.stopRequested = true;
+        if (run.handle != null) invokeStop(run.handle, run);
+        updateNotification();
+    }
+
+    private void requestStopAll() {
+        if (runs.isEmpty()) {
+            stopIfIdle();
+            return;
+        }
+        for (BotRun run : runs.values().toArray(new BotRun[0])) {
+            run.stopRequested = true;
+            if (run.handle != null) invokeStop(run.handle, run);
+        }
+        updateNotification();
+    }
+
+    private void invokeStop(BotRuntimeBridge.RuntimeHandle handle, BotRun run) {
+        Runnable stopCall = () -> {
+            try {
+                handle.stop(); // adapter contract: cancels retries and returns promptly
+            } catch (Exception failure) {
+                mainHandler.post(() -> emitServiceEvent("SERVICE_RUNTIME_STOP_FAILED",
+                        run.spec.profileId, run.runId, null, safeMessage(failure)));
+            }
+        };
+        try {
+            engineCalls.execute(stopCall);
+        } catch (RejectedExecutionException serviceAlreadyDestroyed) {
+            // Destruction already triggered best-effort stop; a late handle still gets one final
+            // idempotent stop request rather than crashing the main looper.
+            stopCall.run();
+        }
+    }
+
+    private BotRuntimeBridge.BotSpec readAndValidateSpec(Intent intent) {
+        if (intent == null) return null;
+        String profileId = intent.getStringExtra(EXTRA_PROFILE_ID);
+        String name = intent.getStringExtra(EXTRA_NAME);
+        String host = intent.getStringExtra(EXTRA_HOST);
+        int port = intent.getIntExtra(EXTRA_PORT, -1);
+        String version = intent.getStringExtra(EXTRA_VERSION);
+        String edition = intent.getStringExtra(EXTRA_EDITION);
+        if (!hasText(profileId, 128) || !hasText(name, 128) || !hasText(host, 253)
+                || port < 1 || port > 65535 || !hasText(version, 64) || !hasText(edition, 16)) return null;
+        edition = edition.toUpperCase(Locale.US);
+        if (!"JAVA".equals(edition) && !"BEDROCK".equals(edition)) return null;
+        return new BotRuntimeBridge.BotSpec(profileId, name, host, port, version, edition,
+                intent.getBooleanExtra(EXTRA_AUTO_RECONNECT, false));
+    }
+
+    private static boolean hasText(String value, int maxLength) {
+        return value != null && !value.trim().isEmpty() && value.length() <= maxLength;
+    }
+
+    private static boolean isRuntimeEvent(String event) {
+        return event != null && event.startsWith("RUNTIME_") && event.length() <= 64;
+    }
+
+    private void emitServiceEvent(String event, String profileId, String runId, String state,
+                                  String message) {
+        emit(event, profileId, runId, state, message);
+    }
+
+    private void emit(String event, BotRuntimeBridge.BotSpec spec, String runId,
+                      String state, String message) {
+        emit(event, spec == null ? null : spec.profileId, runId, state, message);
+    }
+
+    private void emit(String event, String profileId, String runId, String state, String message) {
+        JSONObject json = new JSONObject();
+        try {
+            json.put("event", event);
+            json.put("time", System.currentTi
