@@ -1,0 +1,153 @@
+tError = 'START_FAILED';
+        setState(bot, 'error', 'error', { code: 'START_FAILED', message: 'Não foi possível reconectar; uma nova tentativa será feita.' });
+        scheduleReconnect(bot, bot.generation);
+      }
+    }, delay);
+    bot.retryTimer?.unref?.();
+  }
+
+  function requestClientClose(bot, client, generation, reason) {
+    if (!isCurrent(bot, client, generation)) return false;
+    if (bot.closeRequestedGeneration === generation) return true;
+    bot.closeRequestedGeneration = generation;
+    try {
+      if (typeof client.quit === 'function') client.quit(reason);
+      else if (typeof client.end === 'function') client.end();
+      else {
+        bot.closeRequestedGeneration = null;
+        return false;
+      }
+      return true;
+    } catch {
+      bot.closeRequestedGeneration = null;
+      return false;
+    }
+  }
+
+  function attach(bot, client) {
+    const generation = ++bot.generation;
+    bot.client = client;
+    bot.terminalGeneration = null;
+    bot.endGeneration = null;
+    bot.closeRequestedGeneration = null;
+    const current = () => isCurrent(bot, client, generation);
+    const live = () => current() && bot.terminalGeneration !== generation;
+    client.on('connect', () => {
+      if (live() && bot.state === 'connecting') {
+        bot.lastError = null;
+        setState(bot, 'connected', 'connected');
+      }
+    });
+    client.on('login', () => {
+      if (live() && bot.state === 'connecting') {
+        bot.lastError = null;
+        setState(bot, 'connected', 'logged_in');
+      }
+    });
+    client.on('spawn', () => {
+      if (live() && ['connecting', 'connected', 'spawned'].includes(bot.state)) {
+        bot.lastError = null;
+        bot.retryCount = 0;
+        setState(bot, 'spawned', 'spawned');
+      }
+    });
+    client.on('health', () => {
+      if (live() && bot.state === 'spawned') event(bot, 'health', {
+        health: Number.isFinite(client.health) ? client.health : null,
+        food: Number.isFinite(client.food) ? client.food : null
+      });
+    });
+    client.on('kicked', () => {
+      if (!live() || !['connecting', 'connected', 'spawned'].includes(bot.state)) return;
+      bot.terminalGeneration = generation;
+      setState(bot, 'disconnected', 'kicked');
+      if (bot.reconnectEnabled) requestClientClose(bot, client, generation, 'Connection kicked');
+    });
+    client.on('end', () => {
+      if (!current() || bot.endGeneration === generation) return;
+      bot.endGeneration = generation;
+      if (bot.state === 'stopping') {
+        bot.terminalGeneration = generation;
+        completeStop(bot, generation);
+        return;
+      }
+      if (bot.state !== 'stopped') {
+        bot.terminalGeneration = generation;
+        setState(bot, 'disconnected', 'disconnected');
+        scheduleReconnect(bot, generation);
+      }
+    });
+    client.on('error', () => {
+      // Never expose arbitrary protocol/dependency error text: it may contain credentials.
+      if (!live() || !['connecting', 'connected', 'spawned'].includes(bot.state)) return;
+      bot.terminalGeneration = generation;
+      bot.lastError = 'BOT_ERROR';
+      setState(bot, 'error', 'error', { code: 'BOT_ERROR', message: 'O bot encontrou um erro de conexão.' });
+      if (bot.reconnectEnabled) requestClientClose(bot, client, generation, 'Connection error');
+    });
+  }
+
+  function createClient(bot) {
+    const client = bot.factory(bot.clientOptions);
+    if (!client || typeof client.on !== 'function') throw new TypeError('Adaptador de bot inválido.');
+    attach(bot, client);
+  }
+
+  function completeStop(bot, generation) {
+    if (!isCurrent(bot, bot.client, generation) || bot.endGeneration !== generation || bot.state !== 'stopping') return;
+    if (bot.stopTimer) cancelTimeout(bot.stopTimer);
+    bot.stopTimer = null;
+    setState(bot, 'stopped', 'stopped');
+    const resolve = bot.stopResolve;
+    bot.stopResolve = null;
+    if (resolve) resolve({ botId: bot.id, state: bot.state, stopped: true, ...(bot.lastError ? { lastError: bot.lastError } : {}) });
+  }
+
+  function timeoutStop(bot, generation) {
+    if (!isCurrent(bot, bot.client, generation) || bot.state !== 'stopping') return;
+    bot.stopTimer = null;
+    if (bot.endGeneration === generation) {
+      completeStop(bot, generation);
+      return;
+    }
+    if (!bot.lastError) bot.lastError = 'STOP_TIMEOUT';
+    event(bot, 'stop_timeout', { code: 'STOP_TIMEOUT' });
+    const resolve = bot.stopResolve;
+    bot.stopResolve = null;
+    bot.stopPromise = null;
+    if (resolve) resolve({ botId: bot.id, state: bot.state, stopped: false, lastError: bot.lastError });
+  }
+
+  function stopBot(bot, reason) {
+    const hasPendingReconnect = Boolean(bot.retryTimer);
+    const hasUnendedClient = Boolean(bot.client && bot.endGeneration !== bot.generation);
+    if (bot.state === 'stopped' && !hasPendingReconnect && !hasUnendedClient) {
+      return Promise.resolve({ botId: bot.id, state: bot.state, stopped: false });
+    }
+    if (bot.stopPromise) return bot.stopPromise;
+
+    bot.reconnectEnabled = false;
+    if (bot.retryTimer) {
+      cancelTimeout(bot.retryTimer);
+      bot.retryTimer = null;
+    }
+
+    if (!hasUnendedClient) {
+      if (bot.client) requestClientClose(bot, bot.client, bot.generation, reason);
+      setState(bot, 'stopped', 'stopped');
+      return Promise.resolve({ botId: bot.id, state: bot.state, stopped: true, ...(bot.lastError ? { lastError: bot.lastError } : {}) });
+    }
+
+    const generation = bot.generation;
+    bot.state = 'stopping';
+    bot.stopPromise = new Promise(resolve => { bot.stopResolve = resolve; });
+    const result = bot.stopPromise;
+    event(bot, 'stopping');
+    bot.stopTimer = scheduleTimeout(() => timeoutStop(bot, generation), stopTimeoutMs);
+    bot.stopTimer?.unref?.();
+    if (!requestClientClose(bot, bot.client, generation, reason)) bot.lastError = 'STOP_FAILED';
+    return result;
+  }
+
+  async function handle(request) {
+    if (!request || typeof request !== 'object' || Array.isArray(request)) fa
