@@ -1,0 +1,101 @@
+ime do bot";
+        if ("SERVICE_BOT_NOT_RUNNING".equals(code)) return "Bot não está sendo executado pelo serviço";
+        if ("SERVICE_BRIDGE_PROTOCOL_ERROR".equals(code)) return "Runtime enviou evento incompatível";
+        if (isRuntimeEvent(code)) return "Evento do runtime: " + code;
+        return "Evento local registrado";
+    }
+
+    private void startReleaseCatalogRefresh() {
+        if (releaseRefreshStarted || releaseCatalog == null || catalogExecutor.isShutdown()) return;
+        releaseRefreshStarted = true;
+        releaseCatalogLoading = true;
+        releaseCatalogError = null;
+        try {
+            catalogExecutor.execute(() -> {
+                List<String> fetched = null;
+                String error = null;
+                try { fetched = releaseCatalog.refresh(); }
+                catch (Exception e) {
+                    error = e.getMessage();
+                    if (error == null || error.trim().isEmpty()) error = "Falha de rede ao atualizar o catálogo.";
+                }
+                final List<String> result = fetched;
+                final String failure = error;
+                mainHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    releaseCatalogLoading = false;
+                    if (result != null && !result.isEmpty()) {
+                        javaReleaseVersions = new ArrayList<>(result);
+                        releaseCatalogError = null;
+                    } else releaseCatalogError = failure == null ? "Catálogo oficial indisponível." : failure;
+                    if (TAB_BOTS.equals(currentTab)) {
+                        captureDraft();
+                        showScreen();
+                    }
+                });
+            });
+        } catch (RuntimeException e) {
+            releaseCatalogLoading = false;
+            releaseCatalogError = "Não foi possível iniciar a atualização do catálogo.";
+        }
+    }
+
+    private String releaseCatalogStatus() {
+        int count = javaReleaseVersions.size();
+        if (releaseCatalogLoading) {
+            return count > 0
+                    ? "Atualizando manifesto oficial; catálogo Java em cache: " + count + " releases."
+                    : "Buscando releases oficiais de Minecraft Java…";
+        }
+        if (releaseCatalogError != null) {
+            return count > 0
+                    ? "Não foi possível atualizar; usando " + count + " releases oficiais Java do cache local."
+                    : "Catálogo oficial indisponível e sem cache; a versão atual do perfil foi preservada.";
+        }
+        return count > 0
+                ? count + " releases oficiais de Minecraft Java carregadas."
+                : "Catálogo oficial Java ainda não disponível.";
+    }
+
+    private void showBots() {
+        if (!"BEDROCK".equals(draftEdition)) startReleaseCatalogRefresh();
+        TextView heading = text("Bots", 26); heading.setTypeface(null, android.graphics.Typeface.BOLD); content.addView(heading);
+        TextView subtitle = text("Perfis locais de Java e Bedrock. Não indicam bots conectados.", 14); subtitle.setTextColor(MUTED); content.addView(subtitle);
+        showStoreError();
+        if (storeError == null && profiles.isEmpty()) addBlock(text("Ainda não há perfis. Use o formulário abaixo para criar o primeiro.", 15));
+        if (storeError == null) for (BotProfile profile : profiles) {
+            if (profile == null) {
+                LinearLayout broken = card(); broken.addView(text("Registro inválido: não é possível editá-lo ou excluí-lo.", 14)); addBlock(broken);
+            } else showProfile(profile);
+        }
+        LinearLayout form = card(); form.addView(text(draftId == null ? "Criar perfil" : "Editar perfil", 20));
+        if (draftDirty) form.addView(text("Rascunho não salvo. Ele permanece ao trocar de aba ou girar a tela.", 13));
+        nameField = field(form, "Nome do bot", "Java: 1–16 ASCII; Bedrock: 1–32 caracteres", draftName, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        hostField = field(form, "Endereço/IP do servidor", "Domínio ou IP, sem protocolo nem porta", draftHost, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        portField = field(form, "Porta", "1 a 65535", draftPort, InputType.TYPE_CLASS_NUMBER);
+        form.addView(text("Edição", 14));
+        editionSpinner = new Spinner(this);
+        String[] editions = {"JAVA", "BEDROCK"};
+        ArrayAdapter<String> editionAdapter = spinnerAdapter(editions);
+        editionAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        editionSpinner.setBackground(shape(SURFACE_RAISED, 11, OUTLINE));
+        editionSpinner.setPadding(dp(8), 0, dp(8), 0); editionSpinner.setAdapter(editionAdapter);
+        final String initialEdition = "BEDROCK".equals(draftEdition) ? "BEDROCK" : "JAVA";
+        final int initialEditionSelection = "BEDROCK".equals(initialEdition) ? 1 : 0;
+        editionSpinner.setSelection(initialEditionSelection);
+        form.addView(editionSpinner, new LinearLayout.LayoutParams(-1, -2));
+        final TextView javaVersionLabel = text("Versão Java (somente configuração)", 14);
+        form.addView(javaVersionLabel);
+        versionSpinner = new Spinner(this);
+        final ArrayList<String> versionIds = new ArrayList<>(javaReleaseVersions);
+        final ArrayList<String> versionLabels = new ArrayList<>();
+        for (String version : javaReleaseVersions) versionLabels.add(version);
+        if (draftVersion != null && !draftVersion.isEmpty() && !versionIds.contains(draftVersion)) {
+            versionIds.add(draftVersion);
+            versionLabels.add("Versão salva fora do cache · " + draftVersion);
+        }
+        final int customPosition = versionIds.size();
+        versionIds.add(CUSTOM_VERSION_ID);
+        versionLabels.add(CUSTOM);
+        displayedJavaVersionIds = new ArrayList<>(versionIds);
+        Arra
