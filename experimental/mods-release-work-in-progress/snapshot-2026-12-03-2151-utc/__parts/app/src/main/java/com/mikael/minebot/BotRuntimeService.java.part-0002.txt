@@ -1,0 +1,139 @@
+
+        boolean startOutcomeUnknown;
+
+        BotRun(BotRuntimeBridge.BotSpec spec) { this.spec = spec; }
+    }
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Map<String, BotRun> runs = new HashMap<>(); // main-looper confined
+    private ExecutorService engineCalls;
+    private BotRuntimeBridge bridge; // main-looper confined; one bridge for this service process
+    private boolean shuttingDown;
+    private boolean hostRequested;
+    private int latestStartId;
+
+    @Override public void onCreate() {
+        super.onCreate();
+        engineCalls = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "MineBot-runtime-control");
+            thread.setDaemon(false);
+            return thread;
+        });
+        createNotificationChannel();
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        latestStartId = startId;
+        String action = intent == null ? null : intent.getAction();
+        try {
+            // Also promote stop commands: stop(Context) may be the call that creates this service
+            // on Android O+, and startForegroundService must be followed by startForeground.
+            promoteToForeground();
+        } catch (RuntimeException failure) {
+            emitServiceEvent("SERVICE_FOREGROUND_PROMOTION_FAILED", null, null, null,
+                    safeMessage(failure));
+            boolean ownerNeeded = !runs.isEmpty() || runtimeRequiresForegroundOwnership();
+            if (!ownerNeeded) {
+                stopSelfResult(startId);
+                return START_NOT_STICKY;
+            }
+            // Do not intentionally destroy an active process-wide runtime when promotion fails.
+            // Still honor stop commands; reject new work until Android accepts foreground mode.
+            if (ACTION_STOP_ALL.equals(action)) {
+                hostRequested = false;
+                shuttingDown = true;
+                requestStopAll();
+            } else if (ACTION_STOP_BOT.equals(action)) {
+                requestStop(intent == null ? null : intent.getStringExtra(EXTRA_PROFILE_ID));
+            } else if (ACTION_START_BOT.equals(action)) {
+                emitServiceEvent("SERVICE_COMMAND_REJECTED", null, null, null,
+                        "Foreground service promotion failed; bot start was not accepted");
+            }
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_START.equals(action)) {
+            hostRequested = true;
+            shuttingDown = false;
+            updateNotification();
+        } else if (ACTION_START_BOT.equals(action)) {
+            if (shuttingDown) {
+                emitServiceEvent("SERVICE_SHUTTING_DOWN", null, null, null, "Service is stopping");
+            } else {
+                acceptStart(intent);
+            }
+        } else if (ACTION_STOP_BOT.equals(action)) {
+            requestStop(intent == null ? null : intent.getStringExtra(EXTRA_PROFILE_ID));
+        } else if (ACTION_STOP_ALL.equals(action)) {
+            hostRequested = false;
+            shuttingDown = true;
+            requestStopAll();
+        } else {
+            emitServiceEvent("SERVICE_COMMAND_REJECTED", null, null, null, "Unknown service action");
+            stopIfIdle();
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void acceptStart(Intent intent) {
+        BotRuntimeBridge.BotSpec spec = readAndValidateSpec(intent);
+        if (spec == null) {
+            emitServiceEvent("SERVICE_COMMAND_REJECTED", null, null, null, "Invalid bot profile data");
+            stopIfIdle();
+            return;
+        }
+        BotRun existing = runs.get(spec.profileId);
+        if (existing != null) {
+            emitServiceEvent("SERVICE_DUPLICATE_START", spec.profileId, existing.runId, null,
+                    "A session for this profile is already managed");
+            updateNotification();
+            return;
+        }
+
+        BotRuntimeBridge runtime = resolveBridge(spec.profileId);
+        if (runtime == null) {
+            updateNotification();
+            stopIfIdle();
+            return;
+        }
+
+        BotRun run = new BotRun(spec);
+        runs.put(spec.profileId, run);
+        updateNotification();
+        engineCalls.execute(() -> {
+            BotRuntimeBridge.RuntimeHandle handle;
+            try {
+                handle = runtime.start(spec, (event, state, message) -> {
+                    // Runtime may callback from any thread, including synchronously in start().
+                    mainHandler.post(() -> onRuntimeEvent(run, event, state, message));
+                });
+                if (handle == null) throw new IllegalStateException("Runtime returned no session handle");
+            } catch (BotRuntimeBridge.StartPendingException pending) {
+                mainHandler.post(() -> onStartPending(run, pending));
+                return;
+            } catch (Exception failure) {
+                mainHandler.post(() -> onStartFailed(run, safeMessage(failure)));
+                return;
+            }
+            mainHandler.post(() -> onHandleReady(run, handle));
+        });
+    }
+
+    private BotRuntimeBridge resolveBridge(String profileId) {
+        if (bridge != null) return bridge;
+        BotRuntimeBridge.Factory factory = bridgeFactory;
+        if (factory == null) factory = NodeBotRuntimeBridge::getInstance;
+        try {
+            BotRuntimeBridge created = factory.create(getApplicationContext());
+            if (created == null) throw new IllegalStateException("Bridge factory returned null");
+            bridge = created;
+            created.setRuntimeOwnershipListener(() -> mainHandler.post(() -> {
+                updateNotification();
+                stopIfIdle();
+            }));
+            return created;
+        } catch (Exception failure) {
+            emitServiceEvent("SERVICE_RUNTIME_UNAVAILABLE", profileId, null, null, safeMessage(failure));
+            return null;
+        }
+  
