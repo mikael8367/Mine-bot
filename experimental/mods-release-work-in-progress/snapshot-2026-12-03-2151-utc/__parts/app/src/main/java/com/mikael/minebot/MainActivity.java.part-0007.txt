@@ -1,0 +1,109 @@
+torageError, 14));
+            addBlock(warning);
+        }
+        if (logEvents.isEmpty()) {
+            addBlock(text(logStorageAvailable ? "Nenhum evento registrado ainda." : "Os registros locais não estão disponíveis.", 15));
+            return;
+        }
+        for (int i = logEvents.size() - 1; i >= 0; i--) {
+            LogEvent event = logEvents.get(i);
+            String when = new SimpleDateFormat("dd/MM/yyyy HH:mm", new Locale("pt", "BR")).format(new Date(event.timestamp));
+            LinearLayout item = card();
+            item.addView(text(eventLabel(event.code) + eventProfileLabel(event.profileId), 16));
+            item.addView(text(when, 13));
+            addBlock(item);
+        }
+    }
+
+    private void loadLogEvents() {
+        logEvents.clear();
+        try {
+            logPreferences = getSharedPreferences(LOG_PREFERENCES, MODE_PRIVATE);
+            if (logPreferences == null) throw new IllegalStateException();
+            if (!logPreferences.contains(LOGS_KEY)) {
+                logStorageAvailable = true;
+                logStorageError = null;
+                return;
+            }
+            String raw = logPreferences.getString(LOGS_KEY, null);
+            if (raw == null) throw new IllegalStateException();
+            JSONArray stored = new JSONArray(raw);
+            for (int i = 0; i < stored.length(); i++) {
+                JSONObject item = stored.optJSONObject(i);
+                if (item == null) throw new IllegalStateException();
+                String code = item.optString("event", null);
+                long timestamp = item.optLong("time", -1L);
+                String profileId = null;
+                if (item.has("profileId")) {
+                    Object storedId = item.get("profileId");
+                    if (!(storedId instanceof String) || !isUuid((String) storedId)) throw new IllegalStateException();
+                    profileId = (String) storedId;
+                }
+                if (code == null || timestamp < 0) throw new IllegalStateException();
+                logEvents.add(new LogEvent(timestamp, code, profileId));
+            }
+            logStorageAvailable = true;
+            logStorageError = null;
+        } catch (Exception e) {
+            // Keep the stored value untouched if it cannot be read or parsed.
+            logEvents.clear();
+            logStorageAvailable = false;
+            logStorageError = "Não foi possível ler os registros locais. Os dados existentes não foram alterados.";
+        }
+    }
+
+    private void recordLogEvent(String code) { recordLogEvent(code, null); }
+
+    private void recordLogEvent(String code, String profileId) {
+        if (!logStorageAvailable || logPreferences == null) return;
+        logEvents.add(new LogEvent(System.currentTimeMillis(), code, profileId));
+        while (logEvents.size() > MAX_LOG_EVENTS) logEvents.remove(0);
+        try {
+            JSONArray stored = new JSONArray();
+            for (LogEvent event : logEvents) {
+                JSONObject item = new JSONObject();
+                item.put("time", event.timestamp);
+                item.put("event", event.code);
+                if (event.profileId != null) item.put("profileId", event.profileId);
+                stored.put(item);
+            }
+            if (!logPreferences.edit().putString(LOGS_KEY, stored.toString()).commit()) throw new IllegalStateException();
+        } catch (Exception e) {
+            logStorageAvailable = false;
+            logStorageError = "Não foi possível salvar os registros locais.";
+        }
+    }
+
+    private String eventProfileLabel(String profileId) {
+        if (profileId == null) return "";
+        for (BotProfile profile : profiles) {
+            if (profile != null && profileId.equals(profile.id)) return " · " + profile.name;
+        }
+        return " · perfil " + profileId.substring(0, 8);
+    }
+
+    private String eventLabel(String code) {
+        if ("APP_OPENED".equals(code)) return "Aplicativo aberto";
+        if ("PROFILE_CREATED".equals(code)) return "Perfil criado";
+        if ("PROFILE_UPDATED".equals(code)) return "Perfil editado e salvo";
+        if ("PROFILE_EDIT_STARTED".equals(code)) return "Edição de perfil iniciada";
+        if ("PROFILE_DELETED".equals(code)) return "Perfil excluído";
+        if ("PROFILE_READ_FAILED".equals(code)) return "Falha ao ler os perfis locais";
+        if ("PROFILE_SAVE_FAILED".equals(code)) return "Falha ao salvar um perfil";
+        if ("PROFILE_DELETE_FAILED".equals(code)) return "Falha ao excluir um perfil";
+        if ("RUNTIME_STARTING".equals(code)) return "Runtime iniciou tentativa de conexão";
+        if ("RUNTIME_CONNECTED".equals(code)) return "Runtime confirmou conexão";
+        if ("RUNTIME_SPAWNED".equals(code)) return "Bot entrou no mundo (spawn)";
+        if ("RUNTIME_DISCONNECTED".equals(code)) return "Runtime confirmou desconexão";
+        if ("RUNTIME_KICKED".equals(code)) return "Servidor expulsou o bot";
+        if ("RUNTIME_RECONNECTING".equals(code)) return "Runtime iniciou reconexão";
+        if ("RUNTIME_ERROR".equals(code)) return "Runtime reportou erro";
+        if ("RUNTIME_STOPPING".equals(code)) return "Runtime está parando o bot";
+        if ("RUNTIME_STOPPED".equals(code)) return "Runtime confirmou bot parado";
+        if ("RUNTIME_AUTHENTICATION_REQUIRED".equals(code)) return "Runtime solicitou autenticação";
+        if ("SERVICE_SHUTTING_DOWN".equals(code)) return "Serviço está encerrando; comando não processado";
+        if ("SERVICE_COMMAND_REJECTED".equals(code)) return "Serviço rejeitou o comando";
+        if ("SERVICE_DUPLICATE_START".equals(code)) return "Bot já está sob gerenciamento do serviço";
+        if ("SERVICE_RUNTIME_UNAVAILABLE".equals(code)) return "Runtime de bots indisponível";
+        if ("SERVICE_RUNTIME_START_FAILED".equals(code)) return "Falha ao iniciar o runtime do bot";
+        if ("SERVICE_RUNTIME_STOP_FAILED".equals(code)) return "Falha ao parar o runt
