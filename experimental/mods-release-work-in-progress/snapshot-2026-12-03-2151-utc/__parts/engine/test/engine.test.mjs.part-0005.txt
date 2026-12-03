@@ -1,97 +1,4 @@
- return client;
-    }
-  });
-
-  await engine.handle(start('slow-stop'));
-  const stopping = engine.handle({ command: 'stop', botId: 'slow-stop' });
-  const timeout = timers.timers[0];
-  assert.equal(timeout.delay, 25);
-  assert.equal((await engine.handle({ command: 'status', botId: 'slow-stop' })).state, 'stopping');
-  await assert.rejects(engine.handle(start('slow-stop')), { code: 'DUPLICATE_BOT' });
-  timeout.callback();
-
-  const result = await stopping;
-  assert.deepEqual(result, { botId: 'slow-stop', state: 'stopping', stopped: false, lastError: 'STOP_TIMEOUT' });
-  assert.equal((await engine.handle({ command: 'status', botId: 'slow-stop' })).state, 'stopping');
-  assert.equal(output.filter(item => item.event === 'stopped').length, 0);
-  assert.equal(output.at(-1).event, 'stop_timeout');
-  await assert.rejects(engine.handle(start('slow-stop')), { code: 'DUPLICATE_BOT' });
-
-  clients[0].emit('connect');
-  clients[0].emit('spawn');
-  assert.equal((await engine.handle({ command: 'status', botId: 'slow-stop' })).state, 'stopping');
-  clients[0].emit('end');
-  assert.equal((await engine.handle({ command: 'status', botId: 'slow-stop' })).state, 'stopped');
-  assert.equal(output.filter(item => item.event === 'stopped').length, 1);
-
-  await engine.handle(start('slow-stop'));
-  assert.equal(clients.length, 2, 'restart is permitted only after the real end');
-});
-
-test('a timed-out stop can be retried without detaching the real-end confirmation', async () => {
-  const timers = manualTimers();
-  const clients = [];
-  const engine = createEngine({
-    stopTimeoutMs: 5,
-    scheduleTimeout: timers.scheduleTimeout,
-    cancelTimeout: timers.cancelTimeout,
-    createBot: () => {
-      const client = new EventEmitter();
-      client.quitCalls = 0;
-      client.quit = () => { client.quitCalls += 1; };
-      clients.push(client);
-      return client;
-    }
-  });
-
-  await engine.handle(start('retry-stop'));
-  const firstStop = engine.handle({ command: 'stop', botId: 'retry-stop' });
-  timers.runNext();
-  assert.equal((await firstStop).stopped, false);
-  const secondStop = engine.handle({ command: 'stop', botId: 'retry-stop' });
-  assert.equal(timers.timers.length, 2);
-  timers.runNext();
-  assert.equal((await secondStop).stopped, false);
-  clients[0].emit('end');
-  assert.equal((await engine.handle({ command: 'status', botId: 'retry-stop' })).state, 'stopped');
-  assert.equal(clients[0].listenerCount('end'), 1);
-});
-
-test('network-terminal clients remain protected from duplicates and shutdown does not fake closure', async () => {
-  const timers = manualTimers();
-  const clients = [];
-  const output = [];
-  const engine = createEngine({
-    stopTimeoutMs: 10,
-    scheduleTimeout: timers.scheduleTimeout,
-    cancelTimeout: timers.cancelTimeout,
-    emit: value => output.push(value),
-    createBot: () => {
-      const client = new EventEmitter();
-      client.quit = () => {};
-      clients.push(client);
-      return client;
-    }
-  });
-
-  await engine.handle(start('network-error'));
-  clients[0].emit('error', new Error('private credential details'));
-  assert.equal((await engine.handle({ command: 'status', botId: 'network-error' })).state, 'error');
-  await assert.rejects(engine.handle(start('network-error')), { code: 'DUPLICATE_BOT' });
-
-  const shutdown = engine.shutdown();
-  assert.equal((await engine.handle({ command: 'status', botId: 'network-error' })).state, 'stopping');
-  assert.equal(timers.timers.length, 1);
-  timers.runNext();
-  await shutdown;
-  assert.equal((await engine.handle({ command: 'status', botId: 'network-error' })).state, 'stopping');
-  assert.equal(output.filter(item => item.event === 'stopped').length, 0);
-  clients[0].emit('end');
-  assert.equal((await engine.handle({ command: 'status', botId: 'network-error' })).state, 'stopped');
-  assert.equal(JSON.stringify(output).includes('private credential details'), false);
-});
-
-test('stopping after kicked/error cancels reconnect and late end never creates a replacement', async () => {
+() => {
   for (const terminalEvent of ['error', 'kicked']) {
     const timers = manualTimers();
     const clients = [];
@@ -117,4 +24,8 @@ test('stopping after kicked/error cancels reconnect and late end never creates a
     assert.equal(result.stopped, false);
     assert.equal(result.state, 'stopping');
     clients[0].emit('end');
-    assert.equal(clients.length, 1, 'a late end a
+    assert.equal(clients.length, 1, 'a late end after explicit stop cannot trigger reconnection');
+    assert.equal(timers.timers.length, 1, 'there is only the consumed stop timeout, no retry');
+    assert.equal((await engine.handle({ command: 'status', botId: `cancel-${terminalEvent}` })).state, 'stopped');
+  }
+});
