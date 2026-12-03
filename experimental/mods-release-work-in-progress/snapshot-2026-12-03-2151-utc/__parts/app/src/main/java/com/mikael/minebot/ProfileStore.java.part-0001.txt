@@ -1,0 +1,149 @@
+package com.mikael.minebot;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+/** Synchronous, non-destructive JSON persistence for bot profiles. */
+public final class ProfileStore {
+    private static final String PREFERENCES_NAME = "profile";
+    private static final String PROFILES_KEY = "bot_profiles_json";
+    private static final String LEGACY_HOST_KEY = "host";
+    private static final String LEGACY_PORT_KEY = "port";
+    private static final String LEGACY_NAME_KEY = "name";
+    private static final Object LOCK = new Object();
+
+    private final SharedPreferences preferences;
+
+    public ProfileStore(Context context) {
+        if (context == null) {
+            throw new IllegalArgumentException("Context must not be null.");
+        }
+        try {
+            preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE);
+            if (preferences == null) {
+                throw new IllegalStateException("SharedPreferences is unavailable.");
+            }
+        } catch (RuntimeException e) {
+            throw storageError("Could not open profile storage.", e);
+        }
+    }
+
+    /** Loads a snapshot; migrates the previous single profile on first access. */
+    public List<BotProfile> load() {
+        synchronized (LOCK) {
+            try {
+                StoredProfiles stored = readStoredProfiles();
+                if (stored.migrated) writeProfiles(stored.profiles);
+                return new ArrayList<>(stored.profiles);
+            } catch (IllegalStateException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw storageError("Could not load profiles.", e);
+            }
+        }
+    }
+
+    /** Adds or replaces the profile with the same UUID. */
+    public boolean save(BotProfile profile) {
+        if (profile == null) {
+            throw new IllegalArgumentException("Profile must not be null.");
+        }
+        validateProfile(profile);
+        synchronized (LOCK) {
+            try {
+                StoredProfiles stored = readStoredProfiles();
+                List<BotProfile> updated = new ArrayList<>(stored.profiles);
+                int existingIndex = indexOfId(updated, profile.id);
+                if (existingIndex >= 0) updated.set(existingIndex, profile);
+                else updated.add(profile);
+                writeProfiles(updated);
+                return true;
+            } catch (IllegalStateException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw storageError("Could not save profile.", e);
+            }
+        }
+    }
+
+    /** Deletes a profile by UUID. Returns false if it did not exist. */
+    public boolean delete(String id) {
+        BotProfile.requireUuid(id);
+        synchronized (LOCK) {
+            try {
+                StoredProfiles stored = readStoredProfiles();
+                List<BotProfile> updated = new ArrayList<>(stored.profiles);
+                int index = indexOfId(updated, id);
+                if (index >= 0) updated.remove(index);
+                if (index >= 0 || stored.migrated) writeProfiles(updated);
+                return index >= 0;
+            } catch (IllegalStateException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw storageError("Could not delete profile.", e);
+            }
+        }
+    }
+
+    private StoredProfiles readStoredProfiles() {
+        if (preferences.contains(PROFILES_KEY)) {
+            final String json;
+            try {
+                json = preferences.getString(PROFILES_KEY, null);
+            } catch (RuntimeException e) {
+                throw storageError("Stored profile data has an invalid type.", e);
+            }
+            if (json == null) {
+                throw new IllegalStateException("Stored profile JSON is missing or corrupt; existing data was left untouched.");
+            }
+            return parseProfiles(json);
+        }
+        return readLegacyProfiles();
+    }
+
+    private StoredProfiles readLegacyProfiles() {
+        boolean hasHost = preferences.contains(LEGACY_HOST_KEY);
+        boolean hasPort = preferences.contains(LEGACY_PORT_KEY);
+        boolean hasName = preferences.contains(LEGACY_NAME_KEY);
+        if (!hasHost && !hasPort && !hasName) {
+            return new StoredProfiles(new ArrayList<BotProfile>(), false);
+        }
+
+        try {
+            String host = hasHost ? preferences.getString(LEGACY_HOST_KEY, null) : null;
+            if (host == null || host.isEmpty()) {
+                throw new IllegalStateException("Legacy profile is incomplete; existing data was left untouched.");
+            }
+            if (!hasPort || !hasName) {
+                throw new IllegalStateException("Legacy profile is incomplete; existing data was left untouched.");
+            }
+            int port = preferences.getInt(LEGACY_PORT_KEY, -1);
+            String name = preferences.getString(LEGACY_NAME_KEY, null);
+            BotProfile migrated = new BotProfile(UUID.randomUUID().toString(), name, host, port, "");
+            List<BotProfile> profiles = new ArrayList<>();
+            profiles.add(migrated);
+            return new StoredProfiles(profiles, true);
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw storageError("Legacy profile is invalid; existing data was left untouched.", e);
+        }
+    }
+
+    private static StoredProfiles parseProfiles(String json) {
+        try {
+            JSONArray array = new JSONArray(json);
+            List<BotProfile> profiles = new ArrayList<>(array.length());
+            Set<String> ids = new HashSet<>();
+            for (int i = 0; i < array.length(); i++) {
+                JS
