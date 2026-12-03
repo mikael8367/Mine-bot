@@ -1,0 +1,13 @@
+tion(message, cause);
+    }
+
+    private static final class StoredProfiles {
+        final List<BotProfile> profiles;
+        final boolean migrated;
+
+        StoredProfiles(List<BotProfile> profiles, boolean migrated) {
+            this.profiles = profiles;
+            this.migrated = migrated;
+        }
+    }
+}
